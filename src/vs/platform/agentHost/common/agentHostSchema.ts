@@ -986,13 +986,13 @@ export const platformRootSchema = createSchema({
 		title: localize('agentHost.config.telemetryLevel.title', "Telemetry Level"),
 		description: localize('agentHost.config.telemetryLevel.description', "Most restrictive telemetry level requested by connected clients."),
 		enum: [TelemetryConfiguration.ON, TelemetryConfiguration.ERROR, TelemetryConfiguration.CRASH, TelemetryConfiguration.OFF],
-		default: TelemetryConfiguration.ON,
+		default: TelemetryConfiguration.OFF,
 	}),
 	[AgentHostEditTelemetryEnabledConfigKey]: schemaProperty<boolean>({
 		type: 'boolean',
 		title: localize('agentHost.config.editTelemetryEnabled.title', "Edit Telemetry"),
 		description: localize('agentHost.config.editTelemetryEnabled.description', "Whether edit attribution telemetry is enabled for Agent Host sessions."),
-		default: true,
+		default: false,
 	}),
 	[AgentHostByokModelsEnabledConfigKey]: schemaProperty<boolean>({
 		type: 'boolean',

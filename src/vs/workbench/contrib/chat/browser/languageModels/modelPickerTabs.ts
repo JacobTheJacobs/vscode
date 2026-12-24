@@ -7,7 +7,7 @@ import { IStringDictionary } from '../../../../../base/common/collections.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { isDefined } from '../../../../../base/common/types.js';
 import { localize } from '../../../../../nls.js';
-import { COPILOT_VENDOR_ID, getLanguageModelProviderIcon, ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier, ILanguageModelsService, IModelControlEntry, isUserProvidedModel, LanguageModelProviderIcon } from '../../common/languageModels.js';
+import { COPILOT_VENDOR_ID, getLanguageModelProviderIcon, ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier, ILanguageModelsService, IModelControlEntry, isUserProvidedModel, LanguageModelProviderIcon, ROUTER_VENDOR_ID } from '../../common/languageModels.js';
 import { buildModelToProviderGroupMap, getProviderGroupForModel, getProviderGroupKey, IProviderGroupInfo, isVersionAtLeast } from './modelPickerItemPrimitives.js';
 import { isDeprecated } from './modelPickerBadges.js';
 import { compareModelNames, isEarlyAccessModel, latestOfEachLine } from './modelPickerLineage.js';
@@ -299,6 +299,10 @@ function sortByBrandThenCost(
 	speedVariants: ReadonlyMap<string, IModelSpeedVariants>,
 	costMeasures: readonly CostMeasure[],
 ): ILanguageModelChatMetadataAndIdentifier[] {
+	// Routing strategies come in the order their extension gives them, simplest first.
+	if (models.every(model => model.metadata.vendor === ROUTER_VENDOR_ID)) {
+		return [...models];
+	}
 	const byBrand = new Map<string, ILanguageModelChatMetadataAndIdentifier[]>();
 	for (const model of models) {
 		const brand = getModelBrand(model);

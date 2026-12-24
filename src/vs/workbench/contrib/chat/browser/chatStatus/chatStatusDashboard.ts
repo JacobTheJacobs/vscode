@@ -50,7 +50,14 @@ import { GitHubPaths, IDefaultAccountService } from '../../../../../platform/def
 import product from '../../../../../platform/product/common/product.js';
 import { isCompletionsEnabled } from '../../../../../editor/common/services/completionsEnablement.js';
 
-const defaultChat = product.defaultChatAgent;
+// A build without Copilot has no defaultChatAgent; these keys then name settings nobody sets.
+const defaultChat = product.defaultChatAgent ?? {
+	completionsEnablementSetting: 'github.copilot.enable',
+	nextEditSuggestionsSetting: 'github.copilot.nextEditSuggestions.enabled',
+	provider: { default: { id: '', name: '' }, enterprise: { id: '', name: '' } },
+	termsStatementUrl: '',
+	privacyStatementUrl: '',
+} as unknown as NonNullable<typeof product.defaultChatAgent>;
 const completionsConfigurationTargets = [
 	ConfigurationTarget.WORKSPACE_FOLDER,
 	ConfigurationTarget.WORKSPACE,

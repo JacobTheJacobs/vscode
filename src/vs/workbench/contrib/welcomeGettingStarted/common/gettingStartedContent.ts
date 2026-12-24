@@ -241,7 +241,7 @@ function createCopilotSetupStep(id: string, button: string, when: string, includ
 		id,
 		title: CopilotStepTitle,
 		description,
-		when: `${when} && !chatSetupHidden && !chatSetupDisabledInWorkspace`,
+		when: product.defaultChatAgent ? `${when} && !chatSetupHidden && !chatSetupDisabledInWorkspace` : 'false',
 		media: {
 			type: 'svg', altText: 'VS Code Copilot multi file edits', path: 'multi-file-edits.svg'
 		},
@@ -486,7 +486,7 @@ export const walkthroughs: GettingStartedWalkthroughContent = [
 		isFeatured: false,
 		icon: copilotIcon,
 		// Replaces the Copilot walkthrough when an experiment enables it
-		when: `chatIsEnabled && config.${LEVEL_UP_ENABLED_SETTING_ID}`,
+		when: product.defaultChatAgent ? `chatIsEnabled && config.${LEVEL_UP_ENABLED_SETTING_ID}` : 'false',
 		walkthroughPageTitle: copilotTitle,
 		content: {
 			type: 'command',

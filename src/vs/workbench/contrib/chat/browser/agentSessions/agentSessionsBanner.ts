@@ -16,6 +16,7 @@ import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { autorun, derived, IObservable, observableFromEvent, observableValue } from '../../../../../base/common/observable.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { localize } from '../../../../../nls.js';
+import product from '../../../../../platform/product/common/product.js';
 import { ICommandService, CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
@@ -192,7 +193,8 @@ export function createAgentsBanner(
 	}).catch(onUnexpectedError);
 	const signInEnabled = observableFromEvent(
 		Event.filter(configurationService.onDidChangeConfiguration, e => e.affectsConfiguration(ChatConfiguration.WelcomePageSignInEnabled)),
-		() => configurationService.getValue<boolean>(ChatConfiguration.WelcomePageSignInEnabled) !== false,
+		// Without a default chat agent there is no GitHub account to sign in for.
+		() => !!product.defaultChatAgent && configurationService.getValue<boolean>(ChatConfiguration.WelcomePageSignInEnabled) !== false,
 	);
 	const offerSignIn = derived(reader => signedOut.read(reader) && signInEnabled.read(reader));
 	const shownSignInCard = derived(reader => {

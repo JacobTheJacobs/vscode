@@ -41,7 +41,7 @@ import { URI } from '../../../../../base/common/uri.js';
 import { ChatEntitlement, IChatEntitlementService } from '../../../../services/chat/common/chatEntitlementService.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { DEFAULT_EDITOR_ASSOCIATION } from '../../../../common/editor.js';
-import { COPILOT_VENDOR_ID, ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier, ILanguageModelsService, IModelControlEntry, isUserProvidedModel } from '../../common/languageModels.js';
+import { COPILOT_VENDOR_ID, ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier, ILanguageModelsService, IModelControlEntry, isUserProvidedModel, ROUTER_VENDOR_ID } from '../../common/languageModels.js';
 import { ChatConfiguration } from '../../common/constants.js';
 import { getModelConfigDescription, getModelConfigProperty, getModelConfigSummary, IModelConfigurationAccess, MODEL_CONFIG_GROUP_CONTEXT, MODEL_CONFIG_GROUP_EFFORT, ModelConfigChangeListener } from './modelPickerModelConfig.js';
 import { IModelCardOptions, IPricingDisclosure, ModelCard } from './modelPickerCard.js';
@@ -604,7 +604,9 @@ export class LanguageModelPicker extends Disposable {
 			initialTab: this._activeDestination,
 			// The built-in provider fixes the popup's height, unless all it lists is what an
 			// upgrade would unlock, which is too short to hold another provider's models.
-			sizingTab: this._hasBuiltInChoices(baseContext) ? MODEL_PICKER_BUILT_IN_DESTINATION : comparison ? this._activeDestination : undefined,
+			// Without one, the provider with the most models does, so no tab is cut to the
+			// height of a one-model tab.
+			sizingTab: this._hasBuiltInChoices(baseContext) ? MODEL_PICKER_BUILT_IN_DESTINATION : comparison ? this._activeDestination : destinations.reduce((tallest, destination) => destination.models.length > tallest.models.length ? destination : tallest).id,
 			fixedBody: comparison ? { minHeight: COMPARISON_MIN_BODY_HEIGHT } : undefined,
 			contextViewLayer: this._contextViewLayer,
 			tabBarActions: this._buildTabBarActions(context),
@@ -1324,7 +1326,7 @@ export class LanguageModelPicker extends Disposable {
 		// On-device models and model routers are found under the name of their tab, which no provider shares.
 		if (destination.id === MODEL_PICKER_ON_DEVICE_DESTINATION || destination.id === MODEL_PICKER_ROUTERS_DESTINATION) {
 			return [...destination.models]
-				.sort((left, right) => compareModelNames(left.metadata.name, right.metadata.name))
+				.sort((left, right) => left.metadata.vendor === ROUTER_VENDOR_ID && right.metadata.vendor === ROUTER_VENDOR_ID ? 0 : compareModelNames(left.metadata.name, right.metadata.name))
 				.map(model => this._createModelItem(model, context, undefined, destination.label));
 		}
 		const isBuiltIn = destination.id === MODEL_PICKER_BUILT_IN_DESTINATION;
@@ -1336,7 +1338,7 @@ export class LanguageModelPicker extends Disposable {
 		const routersLabel = getModelRoutersLabel();
 		const modelToProviderGroup = this._modelToProviderGroup(context);
 		return [...sections.pinned, ...sections.suggested, ...sections.other, ...routingModels, ...routers]
-			.sort((left, right) => compareModelNames(this._getRowLabel(left, context), this._getRowLabel(right, context)))
+			.sort((left, right) => left.metadata.vendor === ROUTER_VENDOR_ID && right.metadata.vendor === ROUTER_VENDOR_ID ? 0 : compareModelNames(this._getRowLabel(left, context), this._getRowLabel(right, context)))
 			.map(model => this._createModelItem(model, context, undefined, isModelRouter(model) ? routersLabel : getModelProviderLabel(model, this._languageModelsService, modelToProviderGroup)));
 	}
 
@@ -1638,7 +1640,7 @@ export class LanguageModelPicker extends Disposable {
 		const variants = comparison && step?.multiple && comparisonChecked ? comparison.getVariants(model.identifier) : [];
 		// A compared row with variants also names how many extra attempts of it are queued, e.g.
 		// "High · 1M +1", so the list reflects the comparison's real attempt count at a glance.
-		const summary = variants.length && baseSummary ? localize('chat.modelPicker.comparisonSummaryWithVariants', "{0} +{1}", baseSummary, variants.length) : baseSummary;
+		const summary = model.metadata.vendor === ROUTER_VENDOR_ID ? undefined : variants.length && baseSummary ? localize('chat.modelPicker.comparisonSummaryWithVariants', "{0} +{1}", baseSummary, variants.length) : baseSummary;
 		const configDescription = hydraFusionTierLabel
 			? localize('chat.modelPicker.autoTierValue', "{0}: {1}", getModelConfigProperty(model, context.configurationAccess, MODEL_CONFIG_GROUP_EFFORT, useModelConfigurationSchema)?.schema.title ?? localize('chat.modelPicker.optimizeFor', "Optimize for"), hydraFusionTierLabel)
 			: ownTierLabel
@@ -1657,7 +1659,9 @@ export class LanguageModelPicker extends Disposable {
 		const fileDescription = isModelRouter(model) ? model.metadata.tooltip : undefined;
 		const routerWarning = getModelRouterWarning(model);
 		const fileLine = routerWarning ?? fileDescription;
-		const descriptionLine = providerLabel ? undefined : routerWarning;
+		// The agent-router extension's strategies need a few words each to be told apart.
+		const strategy = model.metadata.vendor === ROUTER_VENDOR_ID;
+		const descriptionLine = strategy ? model.metadata.detail : providerLabel ? undefined : routerWarning;
 		return {
 			item: {
 				...action,

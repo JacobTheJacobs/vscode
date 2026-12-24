@@ -93,12 +93,10 @@ export interface URIDescriptor {
  * @param environmentService
  * @returns false - telemetry is completely disabled, true - telemetry is logged locally, but may not be sent
  */
-export function supportsTelemetry(productService: IProductService, environmentService: IEnvironmentService): boolean {
-	// If it's OSS and telemetry isn't disabled via the CLI we will allow it for logging only purposes
-	if (!environmentService.isBuilt && !environmentService.disableTelemetry) {
-		return true;
-	}
-	return !(environmentService.disableTelemetry || !productService.enableTelemetry);
+export function supportsTelemetry(_productService: IProductService, _environmentService: IEnvironmentService): boolean {
+	// Private build: telemetry is removed. Nothing is collected, logged or sent,
+	// whatever product.json or the settings say.
+	return false;
 }
 
 /**

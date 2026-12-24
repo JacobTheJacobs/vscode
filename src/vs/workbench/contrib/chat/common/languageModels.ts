@@ -55,6 +55,9 @@ import { ILanguageModelsProviderGroup, ILanguageModelsConfigurationService } fro
  */
 export const COPILOT_VENDOR_ID = 'copilot';
 
+/** The built-in agent-router extension's Auto vendor: the default in builds without Copilot. */
+export const ROUTER_VENDOR_ID = 'router';
+
 /** Whether a missing model is conclusively absent from a vendor's live model list. Empty Copilot results remain transient while token-backed discovery completes. */
 export function isLanguageModelVendorAbsenceConclusive(vendor: string, hasLiveModels: boolean, hasResolved: boolean): boolean {
 	return hasLiveModels || (hasResolved && vendor !== COPILOT_VENDOR_ID);
@@ -1411,7 +1414,7 @@ export class LanguageModelsService implements ILanguageModelsService {
 				deprecation: item.deprecation,
 				icon: item.icon,
 				when: item.when,
-				isDefault: item.vendor === COPILOT_VENDOR_ID
+				isDefault: item.vendor === COPILOT_VENDOR_ID || item.vendor === ROUTER_VENDOR_ID
 			};
 			this._vendors.set(item.vendor, vendor);
 			addedVendorIds.push(item.vendor);

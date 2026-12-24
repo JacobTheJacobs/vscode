@@ -195,7 +195,8 @@ export class ChatStatusBarEntry extends Disposable implements IWorkbenchContribu
 
 	private update(): void {
 		const sentiment = this.chatEntitlementService.sentiment;
-		if (!sentiment.hidden) {
+		// Without a default chat agent there is no Copilot account whose status to show.
+		if (!sentiment.hidden && product.defaultChatAgent) {
 			const props = this.getEntryProps();
 			if (this.entry) {
 				this.entry.update(props);

@@ -1,0 +1,336 @@
+{
+	"name": "agent-router",
+	"displayName": "%displayName%",
+	"description": "%description%",
+	"version": "10.0.0",
+	"publisher": "vscode",
+	"license": "MIT",
+	"engines": {
+		"vscode": "^1.110.0"
+	},
+	"capabilities": {
+		"virtualWorkspaces": false,
+		"untrustedWorkspaces": {
+			"supported": "limited",
+			"description": "%untrusted%",
+			"restrictedConfigurations": [
+				"agentRouter.checkCommand",
+				"agentRouter.providers",
+				"agentRouter.routerFiles",
+				"agentRouter.allowUnattendedTools"
+			]
+		}
+	},
+	"enabledApiProposals": [
+		"defaultChatParticipant",
+		"chatParticipantAdditions",
+		"chatParticipantPrivate",
+		"chatProvider",
+		"chatStatusItem"
+	],
+	"activationEvents": [
+		"onStartupFinished"
+	],
+	"main": "./out/extension",
+	"contributes": {
+		"chatParticipants": [
+			{
+				"id": "agentRouter.chat",
+				"name": "router",
+				"fullName": "Agent Router",
+				"description": "%participant.description%",
+				"isDefault": true,
+				"locations": [
+					"panel",
+					"terminal",
+					"notebook",
+					"editor"
+				],
+				"modes": [
+					"ask",
+					"edit",
+					"agent"
+				],
+				"commands": [
+					{
+						"name": "strong",
+						"description": "%command.strong%"
+					},
+					{
+						"name": "review",
+						"description": "%command.review%"
+					},
+					{
+						"name": "handoff",
+						"description": "%command.handoff%"
+					},
+					{
+						"name": "usage",
+						"description": "%command.usage%"
+					}
+				]
+			}
+		],
+		"languageModelChatProviders": [
+			{
+				"vendor": "router",
+				"displayName": "Routing",
+				"icon": "$(type-hierarchy-sub)"
+			},
+			{
+				"vendor": "claude-cli",
+				"displayName": "Claude",
+				"icon": "$(claude)"
+			},
+			{
+				"vendor": "codex-cli",
+				"displayName": "Codex",
+				"icon": "$(openai)"
+			},
+			{
+				"vendor": "muse-cli",
+				"displayName": "Muse",
+				"icon": "media/muse.svg"
+			},
+			{
+				"vendor": "agy-cli",
+				"displayName": "Antigravity",
+				"icon": "$(google-gemini)"
+			},
+			{
+				"vendor": "grok-cli",
+				"displayName": "Grok",
+				"icon": "$(xai)"
+			}
+		],
+		"commands": [
+			{
+				"category": "%category%",
+				"command": "agentRouter.openRouting",
+				"title": "%command.openRouting%",
+				"icon": "$(type-hierarchy-sub)"
+			},
+			{
+				"category": "%category%",
+				"command": "agentRouter.showUsage",
+				"title": "%command.showUsage%"
+			},
+			{
+				"category": "%category%",
+				"command": "agentRouter.refreshModels",
+				"title": "%command.refreshModels%"
+			},
+			{
+				"category": "%category%",
+				"command": "agentRouter.resetUsage",
+				"title": "%command.resetUsage%"
+			}
+		],
+		"configuration": {
+			"title": "%category%",
+			"properties": {
+				"agentRouter.providers": {
+					"type": "object",
+					"default": {},
+					"markdownDescription": "%config.providers%",
+					"additionalProperties": {
+						"type": "object",
+						"properties": {
+							"enabled": {
+								"type": "boolean"
+							},
+							"command": {
+								"type": "string"
+							},
+							"dailyTokenBudget": {
+								"type": "number"
+							},
+							"dailyCostBudgetUsd": {
+								"type": "number"
+							}
+						}
+					}
+				},
+				"agentRouter.models": {
+					"type": "object",
+					"default": {},
+					"markdownDescription": "%config.models%",
+					"additionalProperties": {
+						"type": "object",
+						"properties": {
+							"tier": {
+								"type": "number",
+								"enum": [
+									1,
+									2,
+									3
+								]
+							},
+							"contextWindow": {
+								"type": "number"
+							},
+							"hidden": {
+								"type": "boolean"
+							},
+							"price": {
+								"type": "number",
+								"minimum": 0
+							}
+						}
+					}
+				},
+				"agentRouter.compactAt": {
+					"type": "number",
+					"default": 0.7,
+					"minimum": 0.3,
+					"maximum": 0.95,
+					"markdownDescription": "%config.compactAt%"
+				},
+				"agentRouter.budgetWarnAt": {
+					"type": "number",
+					"default": 0.8,
+					"minimum": 0.1,
+					"maximum": 1,
+					"markdownDescription": "%config.budgetWarnAt%"
+				},
+				"agentRouter.switchExplicitModel": {
+					"type": "boolean",
+					"default": false,
+					"markdownDescription": "%config.switchExplicitModel%"
+				},
+				"agentRouter.allowUnattendedTools": {
+					"type": "boolean",
+					"default": false,
+					"markdownDescription": "%config.allowUnattendedTools%"
+				},
+				"agentRouter.timeoutMinutes": {
+					"type": "number",
+					"default": 30,
+					"minimum": 1,
+					"markdownDescription": "%config.timeoutMinutes%"
+				},
+				"agentRouter.strongModel": {
+					"type": "string",
+					"default": "",
+					"markdownDescription": "%config.strongModel%"
+				},
+				"agentRouter.cheapModel": {
+					"type": "string",
+					"default": "",
+					"markdownDescription": "%config.cheapModel%"
+				},
+				"agentRouter.orchestratorModel": {
+					"type": "string",
+					"default": "",
+					"markdownDescription": "%config.orchestratorModel%"
+				},
+				"agentRouter.taskModels": {
+					"type": "object",
+					"default": {},
+					"markdownDescription": "%config.taskModels%",
+					"properties": {
+						"routine": {
+							"type": "string"
+						},
+						"standard": {
+							"type": "string"
+						},
+						"hard": {
+							"type": "string"
+						},
+						"review": {
+							"type": "string"
+						}
+					},
+					"additionalProperties": false
+				},
+				"agentRouter.customRouters": {
+					"type": "array",
+					"default": [],
+					"markdownDescription": "%config.customRouters%",
+					"items": {
+						"type": "object",
+						"required": [
+							"name",
+							"rules"
+						],
+						"properties": {
+							"id": {
+								"type": "string"
+							},
+							"name": {
+								"type": "string"
+							},
+							"rules": {
+								"type": "array",
+								"items": {
+									"type": "object",
+									"required": [
+										"use"
+									],
+									"properties": {
+										"tasks": {
+											"type": "array",
+											"items": {
+												"enum": [
+													"routine",
+													"standard",
+													"hard",
+													"review"
+												]
+											}
+										},
+										"contains": {
+											"type": "string"
+										},
+										"overK": {
+											"type": "number"
+										},
+										"use": {
+											"type": "string"
+										}
+									}
+								}
+							},
+							"otherwise": {
+								"type": "string"
+							}
+						}
+					}
+				},
+				"agentRouter.routerFiles": {
+					"type": "array",
+					"default": [],
+					"items": {
+						"type": "string"
+					},
+					"markdownDescription": "%config.routerFiles%"
+				},
+				"agentRouter.checkCommand": {
+					"type": "string",
+					"default": "",
+					"markdownDescription": "%config.checkCommand%"
+				}
+			}
+		},
+		"menus": {
+			"chat/input/status": [
+				{
+					"command": "agentRouter.openRouting",
+					"group": "navigation"
+				}
+			]
+		}
+	},
+	"scripts": {
+		"compile": "gulp compile-extension:agent-router",
+		"watch": "gulp watch-extension:agent-router"
+	},
+	"devDependencies": {
+		"@types/node": "24.x"
+	},
+	"repository": {
+		"type": "git",
+		"url": "https://github.com/microsoft/vscode.git"
+	}
+}

@@ -93,7 +93,9 @@ perf.mark('code/willStartCrashReporter');
 // * --disable-crash-reporter command line parameter is not set
 //
 // Disable crash reporting in all other cases.
-if (args['crash-reporter-directory'] || (argvConfig['enable-crash-reporter'] && !args['disable-crash-reporter'])) {
+// Private build: crash reports are never uploaded. They are only written to a
+// local folder, and only when --crash-reporter-directory asks for it.
+if (args['crash-reporter-directory']) {
 	configureCrashReporter();
 }
 perf.mark('code/didStartCrashReporter');

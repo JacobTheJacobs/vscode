@@ -20,9 +20,8 @@ export const workspaceMembers = [
 	'.vscode/extensions/vscode-selfhost-test-provider',
 	'.vscode/extensions/vscode-pr-pinger',
 	'extensions',
+	'extensions/agent-router',
 	'extensions/configuration-editing',
-	'extensions/copilot',
-	'extensions/copilot/chat-lib',
 	'extensions/css-language-features',
 	'extensions/css-language-features/server',
 	'extensions/debug-auto-launch',
@@ -84,7 +83,6 @@ export const workspaceMembers = [
  */
 export const layoutRoots = [
 	'extensions',
-	'extensions/copilot',
 ];
 
 /**
