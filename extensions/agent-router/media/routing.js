@@ -11,7 +11,7 @@
 	const TASK_NAME = Object.fromEntries(TASKS.map(t => [t[0], t[1].toLowerCase()]));
 	/** @type {any} */ let state;
 	const saved = vscode.getState() || {};
-	let selected = saved.selected || 'balanced';
+	let selected = saved.selected || 'strong';
 	let sample = saved.sample || 'Fix the crash when the config file is empty';
 	let last = '';
 	let seq = 0;
@@ -45,7 +45,7 @@
 		else { s.append(el('optgroup', { label: 'Best free model that is' }, el('option', { value: 'cheap' }, 'Cheap'), el('option', { value: 'standard' }, 'Standard'), el('option', { value: 'strong' }, 'Strong'))); }
 		if (o.strategies) { s.append(el('optgroup', { label: 'A strategy' }, state.strategies.filter(x => x.id !== 'table').map(x => el('option', { value: 'strategy:' + x.id }, x.name)))); }
 		const by = new Map();
-		for (const m of state.models) { by.set(m.provider, [...(by.get(m.provider) || []), m]); }
+		for (const m of state.models.filter(o.only || (() => true))) { by.set(m.provider, [...(by.get(m.provider) || []), m]); }
 		for (const [p, ms] of by) { s.append(el('optgroup', { label: p }, ms.map(m => el('option', { value: m.key }, m.name)))); }
 		if (value && ![.../** @type {any} */ (s).options].some(x => x.value === value)) { s.append(el('option', { value }, value + ' (not available)')); }
 		/** @type {any} */ (s).value = value || '';
@@ -109,9 +109,12 @@
 		const s = state.settings;
 		const f = [];
 		const key = { strong: 'strongModel', cheap: 'cheapModel', orchestrator: 'orchestratorModel' };
-		const one = (k, label, empty) => f.push(...field(label, modelSelect(strengthOrEmpty(s[k]), v => { s[k] = v; set(key[k], v); ask(); }, { empty, label, k })));
+		const one = (k, label, empty, only) => f.push(...field(label, modelSelect(only && !state.models.some(m => m.key === s[k] && only(m)) ? '' : strengthOrEmpty(s[k]), v => { s[k] = v; set(key[k], v); ask(); }, { empty, label, k, only })));
 		if (id === 'team' || id.startsWith('file:')) { one('orchestrator', 'Orchestrator', 'Best strong model'); }
-		if (['relay', 'baton', 'cascade'].includes(id)) { one('strong', 'Strong model', 'Best free strong model'); one('cheap', 'Cheap model', 'Best free cheap model'); }
+		if (['strong', 'lead', 'relay', 'baton', 'cascade'].includes(id)) { one('strong', 'Strong model', 'Best free strong model'); }
+		if (['relay', 'baton', 'cascade'].includes(id)) { one('cheap', 'Cheap model', 'Best free cheap model'); }
+		// Only Claude's tool can run helpers on another model, and a helper is weaker than its lead.
+		if (id === 'lead') { one('cheap', 'Helper model', 'Cheapest Claude model', m => m.provider === 'Claude' && m.tier < 3); }
 		if (id === 'table') {
 			for (const [t, label, hint] of TASKS) {
 				f.push(...field(label, modelSelect(s.table[t], v => { s.table = { ...s.table, [t]: v }; set('taskModels', s.table); ask(); }, { label, k: 'table-' + t }), hint));
@@ -172,7 +175,7 @@
 		let sure = false;
 		const del = button('Delete', () => {
 			if (!sure) { sure = true; del.textContent = 'Delete this router?'; setTimeout(() => { sure = false; del.textContent = 'Delete'; }, 3000); return; }
-			selected = 'balanced'; remember(); saveRouters(routers().filter(x => x.id !== r.id), true);
+			selected = 'strong'; remember(); saveRouters(routers().filter(x => x.id !== r.id), true);
 		});
 		return el('main', {},
 			el('div', { class: 'head' }, el('div', {}, el('input', { value: r.name, 'aria-label': 'Router name', 'data-k': 'name', onchange: e => { if (e.target.value.trim()) { change({ name: e.target.value.trim() }, true); } else { e.target.value = r.name; } } })), el('div', { class: 'row' }, del, use('custom:' + r.id))),

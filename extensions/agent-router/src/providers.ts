@@ -42,10 +42,15 @@ export interface RunSpec {
 	readonly access: Access;
 	/** Antigravity and Grok cannot ask for permission headless; this lets them act without asking. */
 	readonly unattended: boolean;
+	/** The model this one's helpers run on. Only Claude's CLI can put helpers on another model. */
+	readonly helperModel?: string;
+	/** Where the helper's definition was written, when there is a helper. */
+	readonly helperFile?: string;
 }
 
 export interface Invocation {
 	readonly args: string[];
+	readonly env?: Readonly<Record<string, string>>;
 	/** Text written to the child's stdin, then stdin is closed. */
 	readonly stdin?: string;
 }
@@ -53,9 +58,9 @@ export interface Invocation {
 export type AgentEvent =
 	| { kind: 'session'; id: string }
 	| { kind: 'text'; text: string }
-	| { kind: 'tool'; id: string; name: string; state: 'start' | 'done' | 'error'; detail?: string }
+	| { kind: 'tool'; id: string; name: string; state: 'start' | 'done' | 'error'; detail?: string; /** Done by a helper, not by the model itself. */ helper?: boolean }
 	| { kind: 'file'; path: string }
-	| { kind: 'usage'; input: number; cached: number; output: number; costUsd?: number; contextTokens?: number; contextWindow?: number; exact: boolean }
+	| { kind: 'usage'; input: number; cached: number; output: number; costUsd?: number; contextTokens?: number; contextWindow?: number; exact: boolean; /** The part of the totals that other models than the main one used. */ others?: { input: number; cached: number; output: number } }
 	| { kind: 'error'; message: string };
 
 // Every child gets these. Each CLI reads the ones it knows and ignores the rest.
@@ -77,6 +82,27 @@ export const MUSE_PRIVACY_ARGS: readonly string[] = Object.freeze([
 	'--no-foreign-personal-context',
 ]);
 
+/** Tools whose helpers can run on a cheaper model than the one that leads. */
+export const HELPER_PROVIDERS: readonly ProviderId[] = Object.freeze(['claude']);
+
+/**
+ * The helper the leading model can call. It looks and tests but has no edit tools: the lead writes the code.
+ * The user's rules are in it word for word, because leading models often forget to pass them on.
+ */
+export function helperDefinition(rules: string): string {
+	return JSON.stringify({
+		helper: {
+			description: 'Fast, cheap helper. Finds and explains code, reproduces bugs, runs tests and reports back. Cannot edit files.',
+			prompt: [
+				'You help another model that works on a larger task. Do only what it asks. Do not change project files.',
+				'Report in at most 150 words: the facts it needs, with file paths, line numbers and exact error messages. Say so if you did not find something.',
+				rules,
+			].filter(Boolean).join('\n\n'),
+			tools: ['Read', 'Grep', 'Glob', 'Bash'],
+		},
+	});
+}
+
 export function buildInvocation(s: RunSpec): Invocation {
 	const write = s.access === 'write';
 	switch (s.provider) {
@@ -87,7 +113,11 @@ export function buildInvocation(s: RunSpec): Invocation {
 			// Headless Claude denies anything that would need a prompt, so `default`
 			// can still read; acceptEdits lets it change files in the workspace.
 			args.push('--permission-mode', write ? 'acceptEdits' : 'plan');
-			return { args, stdin: s.prompt };
+			if (!s.helperModel || !s.helperFile) { return { args, stdin: s.prompt }; }
+			args.push('--agents', s.helperFile);
+			// Without FORCE the leading model could still start a helper as strong as itself, and in
+			// the background it would answer before the helper is done.
+			return { args, stdin: s.prompt, env: { CLAUDE_CODE_SUBAGENT_MODEL: s.helperModel, CLAUDE_CODE_SUBAGENT_MODEL_FORCE: '1', CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1' } };
 		}
 		case 'codex': {
 			const sandbox = write ? 'workspace-write' : 'read-only';
@@ -214,48 +244,72 @@ const num = (v: unknown): number => (typeof v === 'number' && isFinite(v) ? v : 
 export function claudeParser(): StreamParser {
 	let sawDelta = false;
 	let lastPrompt = 0;
+	let mainModel = '';
+	// A run can end more than once, when something it started finishes later. Cost and
+	// per-model numbers are running totals, so only what is new counts.
+	let costSoFar = 0;
+	let othersSoFar = { input: 0, cached: 0, output: 0 };
 	const toolNames = new Map<string, string>();
 	return {
 		line(l) {
 			const e = JSON.parse(l);
 			const out: AgentEvent[] = [];
+			// A helper's messages: its steps are worth showing, but its text and its
+			// context are not this conversation's.
+			const helper = !!e.parent_tool_use_id || undefined;
+			if (e.type === 'system' && typeof e.model === 'string') { mainModel = e.model; }
 			if (e.session_id && (e.type === 'system' || e.type === 'result')) { out.push({ kind: 'session', id: String(e.session_id) }); }
 			if (e.type === 'stream_event') {
 				const d = e.event?.delta;
-				if (e.event?.type === 'content_block_delta' && d?.type === 'text_delta' && d.text) {
+				if (!helper && e.event?.type === 'content_block_delta' && d?.type === 'text_delta' && d.text) {
 					sawDelta = true;
 					out.push({ kind: 'text', text: d.text });
 				}
 			} else if (e.type === 'assistant') {
 				const u = e.message?.usage;
-				if (u) { lastPrompt = num(u.input_tokens) + num(u.cache_read_input_tokens) + num(u.cache_creation_input_tokens); }
+				if (u && !helper) { lastPrompt = num(u.input_tokens) + num(u.cache_read_input_tokens) + num(u.cache_creation_input_tokens); }
 				for (const c of e.message?.content || []) {
-					if (c.type === 'text' && c.text && !sawDelta) { out.push({ kind: 'text', text: c.text }); }
+					if (c.type === 'text' && c.text && !sawDelta && !helper) { out.push({ kind: 'text', text: c.text }); }
 					if (c.type === 'tool_use') {
 						toolNames.set(c.id, c.name);
-						const detail = c.input?.file_path || c.input?.command || c.input?.pattern || c.input?.path;
-						out.push({ kind: 'tool', id: c.id, name: c.name, state: 'start', detail: detail ? String(detail) : undefined });
+						const detail = c.input?.file_path || c.input?.command || c.input?.pattern || c.input?.path || c.input?.description;
+						out.push({ kind: 'tool', id: c.id, name: c.name, state: 'start', detail: detail ? String(detail) : undefined, helper });
 						if (/^(Edit|Write|MultiEdit|NotebookEdit)$/.test(c.name) && c.input?.file_path) { out.push({ kind: 'file', path: String(c.input.file_path) }); }
 					}
 				}
 				// A new message after deltas: the next text block streams again.
-				sawDelta = false;
+				if (!helper) { sawDelta = false; }
 			} else if (e.type === 'user') {
 				for (const c of e.message?.content || []) {
 					if (c.type === 'tool_result') {
-						out.push({ kind: 'tool', id: c.tool_use_id, name: toolNames.get(c.tool_use_id) || 'tool', state: c.is_error ? 'error' : 'done' });
+						out.push({ kind: 'tool', id: c.tool_use_id, name: toolNames.get(c.tool_use_id) || 'tool', state: c.is_error ? 'error' : 'done', helper });
 					}
 				}
 			} else if (e.type === 'result') {
 				const u = e.usage || {};
 				const cached = num(u.cache_read_input_tokens);
-				const window = Object.values<any>(e.modelUsage || {}).map(m => num(m?.contextWindow)).find(Boolean);
+				const main = { input: num(u.input_tokens) + cached + num(u.cache_creation_input_tokens), cached, output: num(u.output_tokens) };
+				// `usage` leaves helpers out; `modelUsage` has every model of the turn.
+				const total = { input: 0, cached: 0, output: 0 };
+				let window = 0;
+				for (const [id, m] of Object.entries<any>(e.modelUsage || {})) {
+					if (!mainModel || id === mainModel) { window ||= num(m?.contextWindow); continue; }
+					total.input += num(m?.inputTokens) + num(m?.cacheReadInputTokens) + num(m?.cacheCreationInputTokens);
+					total.cached += num(m?.cacheReadInputTokens);
+					total.output += num(m?.outputTokens);
+				}
+				const newer = (now: number, then: number) => Math.max(0, now - then);
+				const others = { input: newer(total.input, othersSoFar.input), cached: newer(total.cached, othersSoFar.cached), output: newer(total.output, othersSoFar.output) };
+				othersSoFar = total;
+				const cost = typeof e.total_cost_usd === 'number' ? newer(e.total_cost_usd, costSoFar) : undefined;
+				costSoFar += cost || 0;
 				out.push({
 					kind: 'usage',
-					input: num(u.input_tokens) + cached + num(u.cache_creation_input_tokens),
-					cached,
-					output: num(u.output_tokens),
-					costUsd: typeof e.total_cost_usd === 'number' ? e.total_cost_usd : undefined,
+					input: main.input + others.input,
+					cached: main.cached + others.cached,
+					output: main.output + others.output,
+					others: others.input ? others : undefined,
+					costUsd: cost,
 					contextTokens: lastPrompt || undefined,
 					contextWindow: window || undefined,
 					exact: true,

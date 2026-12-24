@@ -12,8 +12,8 @@ import { Access, AgentEvent, classifyError, listModelsArgs, ModelInfo, parseMode
 import { fileRouterId, FileRouterEntry, loadFileRouter } from './files';
 import { RoutingPanel, StrategyDay } from './panel';
 import { runAgent, runCheck, runQuiet } from './runner';
-import { buildHandoff, ChatState, classifyTask, escalate, estimateTokens, key, needsHandoff, nextState, ProviderBudget, route, RouteDecision, TaskKind } from './router';
-import { buildPrompt, BUILT_IN, cleanRouters, DEFAULT_TABLE, endsWithoutHandoff, findModel, finishPrompt, orchestratorPrompt, parseTeamPlan, Phase, PickInput, planPrompt, planTurn, Ref, repairPrompt, resolveRef, stepPrompt, StrategySettings } from './strategies';
+import { buildHandoff, ChatState, classifyTask, collectRules, escalate, estimateTokens, key, needsHandoff, nextState, ProviderBudget, route, RouteDecision, rulesText, TaskKind } from './router';
+import { buildPrompt, BUILT_IN, cleanRouters, DEFAULT_STRATEGY, DEFAULT_TABLE, endsWithoutHandoff, findModel, finishPrompt, helperFor, LEAD_PROMPT, MINIMAL_CHANGE, orchestratorPrompt, parseTeamPlan, Phase, PickInput, planPrompt, planTurn, Ref, repairPrompt, resolvePhase, resolveRef, stepPrompt, StrategySettings, wantsMinimalChange } from './strategies';
 
 const ROUTER_VENDOR = 'router';
 const vendorOf = (p: ProviderId) => `${p}-cli`;
@@ -259,6 +259,8 @@ function previousState(ctx: vscode.ChatContext): { state?: ChatState; fromHistor
 
 export function activate(context: vscode.ExtensionContext): void {
 	const catalog = new Catalog(context.globalState);
+	/** The first look at which models there are. In a new profile nothing is known until it is done. */
+	const firstLook = catalog.refresh();
 	const ledger = new UsageLedger(context.globalState);
 	const status = vscode.window.createChatStatusItem('agentRouter.usage');
 	context.subscriptions.push(status);
@@ -352,7 +354,7 @@ export function activate(context: vscode.ExtensionContext): void {
 			return strategyList().map(x => ({
 				id: x.id, name: x.name, family: 'router', version: '1', detail: x.short, tooltip: x.how,
 				maxInputTokens: max, maxOutputTokens: 32_000, maxContextWindowTokens: max,
-				isUserSelectable: true, isDefault: x.id === 'balanced', capabilities: { toolCalling: true },
+				isUserSelectable: true, isDefault: x.id === DEFAULT_STRATEGY, capabilities: { toolCalling: true },
 			} as vscode.LanguageModelChatInformation));
 		},
 		provideLanguageModelChatResponse: async (_info, messages, _o, progress, token) => {
@@ -376,6 +378,11 @@ export function activate(context: vscode.ExtensionContext): void {
 		if (request.command === 'usage') {
 			stream.markdown(usageMarkdown(ledger, catalog));
 			return {};
+		}
+
+		if (!catalog.models().length) {
+			stream.progress('Looking for models.');
+			await firstLook;
 		}
 
 		const { cwd, hasFolder } = workspaceCwd();
@@ -407,8 +414,13 @@ export function activate(context: vscode.ExtensionContext): void {
 			return p ? catalog.find(p, request.model.id) : undefined;
 		})();
 		// One model picked by hand, or a strategy. `auto` is what Balanced was called before.
-		const strategy = requested ? 'one' : request.model.vendor === ROUTER_VENDOR && request.model.id !== 'auto' ? request.model.id : 'balanced';
+		const strategy = requested ? 'one' : request.model.vendor !== ROUTER_VENDOR ? DEFAULT_STRATEGY : request.model.id === 'auto' ? 'balanced' : request.model.id;
 		const task = classifyTask(request.prompt, request.command);
+		// What the user said about how to work. A model that takes over never saw those messages.
+		const before = ctx.history.flatMap(t => t instanceof vscode.ChatRequestTurn ? [t.prompt] : []);
+		const earlierRules = rulesText(collectRules(before));
+		const allRules = rulesText(collectRules([...before, request.prompt]));
+		const withRules = (text: string) => [earlierRules, text].filter(Boolean).join('\n\n');
 		let base = strategy;
 		const canSwitch = !requested || c.switchExplicit;
 		let current = prev.state;
@@ -440,6 +452,10 @@ export function activate(context: vscode.ExtensionContext): void {
 			readonly alone?: boolean;
 			/** The answer is for the router, not for the user. */
 			readonly quiet?: boolean;
+			/** This model may send out helpers of this strength. */
+			readonly helper?: Ref;
+			/** This step writes code. */
+			readonly code?: boolean;
 			/** The work so far failed; the next model gets the facts, not the reasoning. */
 			readonly afterFailure?: boolean;
 		}
@@ -469,29 +485,36 @@ export function activate(context: vscode.ExtensionContext): void {
 				const state = nextState(current, m, request.prompt);
 				state.strategy = strategy;
 				state.steps = [];
-				let send = job.prompt;
+				const helper = job.helper ? helperFor(job.helper, m, pickInput(promptTokens, job.access, [])) : undefined;
+				if (job.helper && !helper && attempt === 0) { stream.progress(`${m.name} works alone: its tool has no cheaper helpers.`); }
+				const guide = [helper && LEAD_PROMPT, job.code && job.access === 'write' && wantsMinimalChange(m.provider) && MINIMAL_CHANGE].filter(Boolean).join('\n\n');
+				const own = [guide, job.prompt].filter(Boolean).join('\n\n');
+				const taken = [guide, job.prompt.includes(earlierRules) ? '' : earlierRules, job.prompt].filter(Boolean).join('\n\n');
+				let send = own;
 				const switched = !!current && (current.provider !== m.provider || current.model !== m.id);
 				const full = !!current && !switched && needsHandoff(current, promptTokens, m.contextWindow, c.compactAt);
 				if (job.alone) {
 					state.sessionId = undefined;
 					state.contextTokens = 0;
 				} else if (current && (switched || full || forceHandoff)) {
-					send = buildHandoff(current, afterFailure) + '\n\n' + job.prompt;
+					send = buildHandoff(current, afterFailure) + '\n\n' + taken;
 					state.sessionId = undefined;
 					state.contextTokens = 0;
 					state.handoffs++;
 					if (full) { stream.progress(`Context is ${Math.round(100 * current.contextTokens / m.contextWindow)}% full: continuing in a fresh ${m.name} session from a summary.`); }
 					else if (!switched) { stream.progress('Starting a fresh session from a summary.'); }
 				} else if (!current && prev.fromHistory) {
-					send = prev.fromHistory + '\n\n' + job.prompt;
+					send = prev.fromHistory + '\n\n' + taken;
 				}
 
 				let answer = '';
 				let tokens = 0, cost = 0;
+				let helped = false;
 				const errors: string[] = [];
 				const res = await runAgent({
 					command: commandFor(m.provider), provider: m.provider, model: m.id, prompt: send, cwd,
 					sessionId: state.sessionId, access: job.access, unattended, timeoutMs: c.timeoutMs,
+					helper: helper && { model: helper.id, rules: allRules },
 					onCancel: l => token.onCancellationRequested(l),
 					onEvent: e => {
 						switch (e.kind) {
@@ -500,10 +523,12 @@ export function activate(context: vscode.ExtensionContext): void {
 							case 'tool':
 								if (e.state === 'start') {
 									const line = `${e.name}${e.detail ? ': ' + e.detail.slice(0, 120) : ''}`;
-									stream.progress(line);
+									stream.progress(e.helper ? `Helper: ${line}` : line);
+									if (e.helper) { break; }
+									if (helper && /^(Agent|Task)$/.test(e.name)) { helped = true; }
 									state.steps!.push(line);
 									if (state.steps!.length > 40) { state.steps!.shift(); }
-								} else if (e.state === 'error') { state.openIssues.push(`${e.name} failed${e.detail ? ': ' + e.detail : ''}`); }
+								} else if (e.state === 'error' && !e.helper) { state.openIssues.push(`${e.name} failed${e.detail ? ': ' + e.detail : ''}`); }
 								break;
 							case 'file': {
 								const rel = path.isAbsolute(e.path) ? path.relative(cwd, e.path) : e.path;
@@ -517,7 +542,12 @@ export function activate(context: vscode.ExtensionContext): void {
 								stream.usage({ promptTokens: ctxTokens, completionTokens: e.output });
 								tokens += e.input + e.output;
 								cost += e.costUsd || 0;
-								void ledger.add(m, e, 1);
+								if (helper && e.others) {
+									const o = e.others;
+									void ledger.add(m, { ...e, input: e.input - o.input, cached: e.cached - o.cached, output: e.output - o.output }, 1);
+									// The cost the tool reports is for both; it is counted once, above.
+									void ledger.add(helper, { kind: 'usage', ...o, exact: e.exact }, 0);
+								} else { void ledger.add(m, e, 1); }
 								break;
 							}
 							case 'error': errors.push(e.message); break;
@@ -525,7 +555,8 @@ export function activate(context: vscode.ExtensionContext): void {
 					},
 				});
 				tried.push(key(m));
-				if (used.at(-1) !== m.name) { used.push(m.name); }
+				const worked = helped && helper ? `${m.name} with ${helper.name} helpers` : m.name;
+				if (used.at(-1) !== worked) { used.push(worked); }
 
 				// No usage line from the CLI: count it ourselves so budgets still move.
 				if (!state.contextTokens && !res.cancelled) {
@@ -612,8 +643,8 @@ export function activate(context: vscode.ExtensionContext): void {
 
 		const settings = strategySettings();
 		const fromPhase = (p: Phase, prompt: string, afterFailure = false): Job => ({
-			prompt, access: p.access, afterFailure,
-			choose: (tokens, tried) => resolveRef(p.ref, pickInput(tokens, p.access, tried), p.stay),
+			prompt, access: p.access, afterFailure, helper: p.helper, code: task !== 'routine' && task !== 'review',
+			choose: (tokens, tried) => resolvePhase(p, pickInput(tokens, p.access, tried)),
 			announce: m => `${m.name}: ${p.why}.`,
 		});
 		const heading = (text: string) => stream.markdown(`\n\n---\n\n**${text}**\n\n`);
@@ -632,11 +663,11 @@ export function activate(context: vscode.ExtensionContext): void {
 					return finish({ ok: false, answer: '', error: `${file?.error ?? 'This router was removed from your settings.'} Pick another router for this chat, or run "Agent Router: Open Routing".` });
 				}
 			}
-			const before = current ? buildHandoff(current) + '\n\n' : prev.fromHistory ? prev.fromHistory + '\n\n' : '';
+			const summary = current ? buildHandoff(current) + '\n\n' : prev.fromHistory ? prev.fromHistory + '\n\n' : '';
 			const f = file?.router;
 			const ref = f?.orchestrator || first.ref;
 			const planned = await runJob({
-				prompt: orchestratorPrompt(before + userPrompt, catalog.models(), access, f), access: 'read', alone: true, quiet: true,
+				prompt: orchestratorPrompt(summary + withRules(userPrompt), catalog.models(), access, f), access: 'read', alone: true, quiet: true,
 				choose: (tokens, tried) => resolveRef(ref, pickInput(tokens, 'read', tried)),
 				announce: m => `${m.name}: ${first.why}.`,
 			});
@@ -645,7 +676,7 @@ export function activate(context: vscode.ExtensionContext): void {
 			if ('error' in team) {
 				// Never lose the request over a bad plan: one strong model does it, with the user's instructions.
 				stream.progress(`Could not split the work (${team.error}); one strong model does it.`);
-				const prompt = f?.instructions ? `Instructions from the user:\n${f.instructions}\n\n${userPrompt}` : userPrompt;
+				const prompt = f?.instructions ? `Instructions from the user:\n${f.instructions}\n\n${withRules(userPrompt)}` : userPrompt;
 				out = await runJob(fromPhase({ role: 'solo', ref: settings.strong, access, stay: false, why: 'does the whole request' }, prompt));
 			} else {
 				const many = team.steps.length > 1;
@@ -655,7 +686,7 @@ export function activate(context: vscode.ExtensionContext): void {
 				for (const [i, step] of team.steps.entries()) {
 					const last = i === team.steps.length - 1;
 					out = await runJob({
-						prompt: stepPrompt(before + userPrompt, step, results, last), access: step.write ? 'write' : 'read', alone: true,
+						prompt: stepPrompt(summary + userPrompt, step, results, last, allRules), access: step.write ? 'write' : 'read', alone: true, code: true,
 						choose: (tokens, tried) => resolveRef(step.ref, pickInput(tokens, step.write ? 'write' : 'read', tried)),
 						announce: m => { if (many) { heading(`Step ${i + 1} of ${team.steps.length} · ${step.title} · ${m.name}`); } return `${m.name} is working.`; },
 					});
@@ -666,12 +697,12 @@ export function activate(context: vscode.ExtensionContext): void {
 		} else if (plan.phases.length === 2) {
 			const second = plan.phases[1];
 			const planned = first.role === 'plan';
-			const lead = await runJob(fromPhase(first, planned ? planPrompt(userPrompt) : buildPrompt(userPrompt)));
+			const lead = await runJob(fromPhase(first, planned ? planPrompt(withRules(userPrompt)) : buildPrompt(withRules(userPrompt))));
 			if (!lead.ok || endsWithoutHandoff(lead.answer)) { return finish(lead); }
 			const brief = lead.answer.slice(-24_000);
 			const sameModel = () => current && lead.model && current.provider === lead.model.provider && current.model === lead.model.id;
 			out = await runJob({
-				...fromPhase(second, finishPrompt(userPrompt, brief, planned)),
+				...fromPhase(second, finishPrompt(withRules(userPrompt), brief, planned)),
 				// The plan is already in the prompt in full; it is not repeated in a summary.
 				alone: true,
 				announce: m => {
@@ -695,7 +726,7 @@ export function activate(context: vscode.ExtensionContext): void {
 				await ledger.note(strategy, { escalated: 1 });
 				if (current) { current.openIssues.push(`Check failed: ${c.checkCommand}`); }
 				const fix = await runJob({
-					prompt: repairPrompt(userPrompt, c.checkCommand, r.output), access: 'write', afterFailure: up !== out.model,
+					prompt: repairPrompt(withRules(userPrompt), c.checkCommand, r.output), access: 'write', code: true, afterFailure: up !== out.model,
 					choose: (tokens, tried) => resolveRef(key(up), pickInput(tokens, 'write', tried)),
 					announce: m => { heading(`The check failed · ${m.name} is fixing it`); return `${m.name} is working.`; },
 				});
@@ -730,12 +761,17 @@ export function activate(context: vscode.ExtensionContext): void {
 			const plan = planTurn(id, { prompt, task, access: 'write', settings: strategySettings() });
 			return {
 				task,
-				stops: plan.phases.map(p => {
-					const d = resolveRef(p.role === 'orchestrate' && file?.orchestrator || p.ref, {
+				stops: plan.phases.flatMap(p => {
+					const input: PickInput = {
 						models: catalog.models(), budgets: ledger.budgets(catalog.available), neededTokens: estimateTokens(prompt), compactAt: c.compactAt,
 						warnAt: c.warnAt, now: Date.now(), prices: prices(), readOnlyProviders: p.access === 'write' && !c.unattended ? ['agy', 'grok'] : [],
-					}, p.stay);
-					return { model: d.kind === 'use' ? d.model.name : 'No model available', why: p.why };
+					};
+					const d = p.role === 'orchestrate' && file?.orchestrator ? resolveRef(file.orchestrator, input) : resolvePhase(p, input);
+					const helper = p.helper && d.kind === 'use' ? helperFor(p.helper, d.model, input) : undefined;
+					return [
+						{ model: d.kind === 'use' ? d.model.name : 'No model available', why: p.why },
+						...helper ? [{ model: helper.name, why: 'helps: searches and tests' }] : [],
+					];
 				}),
 				more: plan.phases[0].role === 'orchestrate',
 			};
@@ -785,7 +821,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
 	updateStatus();
 	void loadFiles().then(() => catalog.changed());
-	void catalog.refresh().then(() => { updateStatus(); panel.update(); });
+	void firstLook.then(() => { updateStatus(); panel.update(); });
 }
 
 function usageMarkdown(ledger: UsageLedger, catalog: Catalog): string {

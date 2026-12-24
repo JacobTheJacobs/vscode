@@ -6,7 +6,7 @@
 // The routing strategies a chat can use, and what each does with one message.
 // No vscode import here, so it can be tested with plain node.
 
-import { Access, ModelInfo, ProviderId, Tier } from './providers';
+import { Access, HELPER_PROVIDERS, ModelInfo, ProviderId, Tier } from './providers';
 import { blocked, ChatState, key, ProviderBudget, RouteDecision, TaskKind } from './router';
 
 /** `cheap`, `standard`, `strong`, or one model as `provider/model`. */
@@ -26,14 +26,25 @@ export interface StrategyInfo {
 	readonly source?: { readonly label: string; readonly url: string };
 }
 
+/** What a new chat uses. */
+export const DEFAULT_STRATEGY = 'strong';
+
 export const BUILT_IN: readonly StrategyInfo[] = [
 	{
-		id: 'balanced', name: 'Balanced', short: 'Fits the model to each task',
-		how: 'Reads your message, judges how hard it is and picks a model of that strength. It stays on the current model while that is strong enough, because every switch makes the next model read everything again.',
-		goodFor: 'Everyday chats with mixed requests.',
-		watchOut: 'Difficulty is guessed from the words in your message, so it is sometimes wrong.',
-		flow: ['Judge task', 'One model'],
-		source: { label: 'When LLM Routers Overpay (NeurIPS 2026)', url: 'https://arxiv.org/abs/2602.03478' },
+		id: 'strong', name: 'One strong model', short: 'The same strong model every time',
+		how: 'Every message goes to the strong model and stays there. If that model hits a limit, another strong one takes over.',
+		goodFor: 'Most work. Nothing is guessed, and the chat keeps its cache because it never switches.',
+		watchOut: 'Small questions cost more than they need to.',
+		flow: ['Strong'],
+		source: { label: 'Why LLM Routing Is Hard', url: 'https://arxiv.org/abs/2612.26120' },
+	},
+	{
+		id: 'lead', name: 'Strong leads, cheap helps', short: 'Cheap helpers search and test',
+		how: 'The strong model stays in charge and writes the code. It sends cheap helpers to find code, reproduce bugs and run tests, and they send back short reports. Your rules go to every helper word for word.',
+		goodFor: 'Long tasks and code reviews. In one study it cut the cost of Claude Opus by about a third with the same results.',
+		watchOut: 'Slower, and short tasks can cost more. Needs a Claude model as the strong one: other tools cannot put helpers on a cheaper model, so there it works alone.',
+		flow: ['Strong: lead', 'Cheap: search, test', 'Strong: code'],
+		source: { label: 'Adapted from Delegent', url: 'https://arxiv.org/abs/2611.33098' },
 	},
 	{
 		id: 'relay', name: 'Plan, then hand off', short: 'Strong plans, cheap builds',
@@ -45,7 +56,7 @@ export const BUILT_IN: readonly StrategyInfo[] = [
 	},
 	{
 		id: 'baton', name: 'Build, then hand off', short: 'Strong drafts, cheap finishes',
-		how: 'The strong model writes a working draft and runs it once. The cheap model then does what is left: small fixes, more tests and cleanup.',
+		how: 'The strong model writes a working draft and runs it once. The cheap model then does what is left on its list.',
 		goodFor: 'Hard coding work where the first draft decides the result.',
 		watchOut: 'Costs more than planning only, because the strong model also writes code.',
 		flow: ['Strong: draft', 'Cheap: finish'],
@@ -54,10 +65,18 @@ export const BUILT_IN: readonly StrategyInfo[] = [
 	{
 		id: 'cascade', name: 'Cheap first', short: 'Moves up only on failure',
 		how: 'Starts on the cheap model. If it fails, or your check command fails, a stronger model takes over with the changed files and the error, but without the cheap model\'s reasoning.',
-		goodFor: 'Questions, small edits, and projects with a good test command.',
-		watchOut: 'On long coding tasks this often costs more than starting strong. Without a check command it only notices errors and empty answers, not wrong answers.',
+		goodFor: 'Projects with a good test command, when most tasks are small and you can wait.',
+		watchOut: 'Set a check command below: without one it only notices errors and empty answers, not wrong answers. Slower, and hard tasks can cost more than starting strong.',
 		flow: ['Cheap', 'Check', 'Strong if it failed'],
 		source: { label: 'The Handoff Tax', url: 'https://arxiv.org/abs/2608.24358' },
+	},
+	{
+		id: 'balanced', name: 'Balanced', short: 'Guesses a model for each task',
+		how: 'Reads your message, judges how hard it is and picks a model of that strength. It stays on the current model while that is strong enough, because every switch makes the next model read everything again.',
+		goodFor: 'Everyday chats with mixed requests, when saving matters more than the best answer.',
+		watchOut: 'Difficulty is guessed from the words in your message. In a 2026 test, none of four routers that did this beat always using one good model.',
+		flow: ['Judge task', 'One model'],
+		source: { label: 'Why LLM Routing Is Hard', url: 'https://arxiv.org/abs/2612.26120' },
 	},
 	{
 		id: 'table', name: 'By task type', short: 'One fixed model per task type',
@@ -71,7 +90,7 @@ export const BUILT_IN: readonly StrategyInfo[] = [
 		id: 'team', name: 'Team of models', short: 'One model directs the others',
 		how: 'An orchestrator model splits the request into up to five steps, gives each step a model, and decides which earlier results each one sees. Routine requests skip this and get one cheap answer.',
 		goodFor: 'Big requests with separate parts, or when you want a second model to check the first.',
-		watchOut: 'Uses the most tokens. It aims for better answers, not savings.',
+		watchOut: 'Uses the most tokens. In a 2026 comparison, one new strong model alone did as well as teams or better, for less.',
 		flow: ['Orchestrator', 'Up to 5 steps', 'Answer'],
 		source: { label: 'Adapted from Conductor (ICLR 2026)', url: 'https://arxiv.org/abs/2512.04388' },
 	},
@@ -203,6 +222,22 @@ export function resolveRef(ref: Ref, i: PickInput, stay = false): RouteDecision 
 		: { kind: 'stop', reason: 'No model is available: every provider is turned off, signed out, rate-limited or over its daily budget. Run "Agent Router: Show Usage and Limits" to see which.' };
 }
 
+/** Like `resolveRef`, but a strength goes first to a tool that can use cheaper helpers when the step has them. */
+export function resolvePhase(p: Phase, i: PickInput): RouteDecision {
+	if (p.helper && REF_TIER[p.ref]) {
+		const d = resolveRef(p.ref, { ...i, models: i.models.filter(m => HELPER_PROVIDERS.includes(m.provider)) }, p.stay);
+		if (d.kind === 'use' && d.model.tier >= REF_TIER[p.ref]) { return d; }
+	}
+	return resolveRef(p.ref, i, p.stay);
+}
+
+/** The model the lead's helpers run on: one of the same tool and weaker than the lead, or none. */
+export function helperFor(ref: Ref, lead: ModelInfo, i: PickInput): ModelInfo | undefined {
+	if (!HELPER_PROVIDERS.includes(lead.provider)) { return undefined; }
+	const weaker = i.models.filter(m => m.provider === lead.provider && m.tier < lead.tier);
+	return findModel(ref, weaker) ?? pickTier(REF_TIER[ref] ?? 1, { ...i, models: weaker, current: undefined });
+}
+
 // ---- what one message does -------------------------------------------------------
 
 export type Role = 'solo' | 'plan' | 'build' | 'finish' | 'orchestrate';
@@ -215,6 +250,8 @@ export interface Phase {
 	readonly stay: boolean;
 	/** Said to the user: why this model. */
 	readonly why: string;
+	/** Cheap helpers this model can send out, where its tool allows it. */
+	readonly helper?: Ref;
 }
 
 export interface TurnPlan {
@@ -275,6 +312,13 @@ export function planTurn(strategy: string, t: TurnInput, depth = 0): TurnPlan {
 	}
 
 	switch (strategy) {
+		case 'strong':
+			return solo(s.strong, 'your strong model', true);
+		case 'lead': {
+			// Sending helpers out costs more than it saves on small things.
+			const p = solo(s.strong, t.task === 'routine' ? what : 'leads and writes the code', true);
+			return t.task === 'routine' ? p : { ...p, phases: p.phases.map(x => ({ ...x, helper: s.cheap })) };
+		}
 		case 'relay':
 		case 'baton': {
 			if (t.task === 'review') { return solo(s.strong, what, false, stage); }
@@ -311,6 +355,22 @@ export function planTurn(strategy: string, t: TurnInput, depth = 0): TurnPlan {
 
 // ---- prompts between models --------------------------------------------------------
 
+/** For steps that write code. Agents left alone add tests, docs and refactoring nobody asked for. */
+export const MINIMAL_CHANGE = 'Change as little as the request needs. Do not add tests, docs, comments, type annotations, error handling or refactoring that it does not ask for. Still run what shows that your change works.';
+
+/** With this line OpenAI's models solved fewer tasks in the study it comes from; the others did not. */
+export const wantsMinimalChange = (p: ProviderId) => p !== 'codex';
+
+export const LEAD_PROMPT = [
+	'For this request you have cheap, fast helpers: the Agent tool with the type "helper". Every step of your own reads this whole conversation again, so fewer steps of your own cost less.',
+	'- Send helpers to find and explain the code involved, to reproduce a bug, and to run tests and report only what fails.',
+	'- Write all code changes yourself.',
+	'- Start helpers that do not depend on each other in the same turn, in the foreground. One or two good ones are usually enough. Do a small lookup yourself.',
+	'- Tell each one where to look, what to find out and what to report, in at most 150 words with file paths, line numbers and exact errors.',
+	'- Copy the rules the user gave word for word into each helper\'s task, right before what it should do.',
+	'- A helper can be wrong. Check a fact yourself before your change depends on it.',
+].join('\n');
+
 export const NO_HANDOFF = 'No handoff needed.';
 export const endsWithoutHandoff = (answer: string) => /no handoff needed\W*$/i.test(answer.trim());
 
@@ -342,17 +402,18 @@ export function finishPrompt(request: string, brief: string, planned: boolean): 
 	return [
 		planned
 			? 'A stronger model planned this task. Carry out its plan in this workspace, then run the checks it names. If the plan is wrong somewhere, say so and do what the request needs.'
-			: 'A stronger model wrote a working draft in this workspace. Finish what it left: fix, test and clean up. Keep its approach.',
-		'', 'The request:', request,
+			: 'A stronger model wrote a working draft in this workspace. Finish what it left and run the tests. Keep its approach.',
 		'', planned ? 'The plan:' : 'Its report:', brief,
+		// Last, so the user's own words are the nearest thing to the work.
+		'', 'The request:', request,
 	].join('\n');
 }
 
 export function repairPrompt(request: string, command: string, output: string): string {
 	return [
 		`The work on this request is in the workspace, but the project's check failed. Find the cause and fix it.`,
-		'', 'The request:', request,
 		'', `Check command: ${command}`, 'End of its output:', '```', output.slice(-4000), '```',
+		'', 'The request:', request,
 	].join('\n');
 }
 
@@ -439,6 +500,7 @@ export function orchestratorPrompt(request: string, models: readonly ModelInfo[]
 			access === 'read' ? 'No step may change files in this chat: "write" must be false.' : 'Set "write" to true only for steps that change files or run commands.',
 			'Reply with only this JSON:',
 			`{"steps":[{"title":"short name","model":"one of the models above",${f?.agents.length ? '"agent":"an agent name, or leave out",' : ''}"task":"full instructions for this step","sees":[1],"write":false}]}`,
+			'Each step gets the user\'s rules word for word, so do not repeat them in "task".',
 			'"sees" lists the numbers of earlier steps whose results this step needs. The first step is 1.',
 		].join('\n'),
 		`The request:\n${request}`,
@@ -474,12 +536,13 @@ export function parseTeamPlan(answer: string, access: Access, f?: FileRouter): {
 	return { steps };
 }
 
-export function stepPrompt(request: string, step: TeamStep, results: readonly { title: string; answer: string }[], last: boolean): string {
+export function stepPrompt(request: string, step: TeamStep, results: readonly { title: string; answer: string }[], last: boolean, rules = ''): string {
 	return [
 		`You do one step of a larger task. Others do the rest.${last ? ' Yours is the last step: write the final answer for the user.' : ''}`,
 		step.agent?.body ? `Your role:\n<role>\n${step.agent.body}\n</role>` : '',
 		`The whole request, for context:\n${request}`,
 		...step.sees.filter(i => results[i]).map(i => `Result of step ${i + 1}, ${results[i].title}:\n<result>\n${results[i].answer.slice(-12_000)}\n</result>`),
+		rules,
 		`Your step:\n${step.task}`,
 	].filter(Boolean).join('\n\n');
 }

@@ -180,9 +180,9 @@ export function buildHandoff(s: ChatState, failed = false): string {
 	const parts = [
 		'<handoff>',
 		'This continues earlier work in this workspace. The full history is not included; this is a summary.',
-		`Goal: ${clip(s.goal, 600)}`,
+		`Goal: ${clip(s.goal, 2000)}`,
 	];
-	if (s.requests.length > 1) { parts.push('Recent requests:', ...s.requests.slice(-5).map(r => `- ${clip(r, 240)}`)); }
+	if (s.requests.length > 1) { parts.push('Recent requests:', ...s.requests.slice(-5).map(r => `- ${clip(r, 1000)}`)); }
 	if (s.files.length) { parts.push('Files changed so far:', ...s.files.slice(-30).map(f => `- ${f}`)); }
 	if (s.openIssues.length) { parts.push('Open issues:', ...s.openIssues.slice(-5).map(i => `- ${clip(i, 300)}`)); }
 	if (tests.length && !failed) { parts.push('Test notes from the last answer:', ...tests.map(t => `- ${clip(t.trim(), 200)}`)); }
@@ -191,6 +191,35 @@ export function buildHandoff(s: ChatState, failed = false): string {
 	else if (s.lastAnswer) { parts.push('Last answer (end of it):', tail(s.lastAnswer.trim(), 4000)); }
 	parts.push('</handoff>');
 	return parts.join('\n');
+}
+
+// Said by the user as an instruction about how to work, or lifting one said before.
+const RULE = /\b(do not|don['’]?t|never|always|must|mustn['’]?t|should not|shouldn['’]?t|i don['’]?t want|avoid|make sure|be sure to|stick to|without \w+ing|leave \S+( \S+)? (alone|as)|only (use|change|edit|touch|run|work|write|in|the)|no (new|more|extra|other|external)|you (can|may) now|from now on|no longer)\b/i;
+// The same words in a description of a problem: "I don't know", "it never works".
+const NOT_RULE = /\b(i|it|this|that|they|which|he|she) ((do not|don['’]?t) (?!want)|never\b|always\b)|\bdon['’]?t (know|understand|see why|worry|mind)\b/i;
+const MAX_RULES = 8000;
+
+/** Sentences of the user's messages that say how to work, word for word, oldest first. */
+export function collectRules(messages: readonly string[]): string[] {
+	const found = new Set<string>();
+	for (const m of messages) {
+		for (const line of m.replace(/```[\s\S]*?(```|$)/g, '').split(/\r?\n|(?<=[.!?])\s+/)) {
+			const s = line.trim();
+			if (!s || s.endsWith('?') || !RULE.test(s) || NOT_RULE.test(s)) { continue; }
+			// Said again: it counts from the last time.
+			found.delete(s);
+			found.add(s);
+		}
+	}
+	const all = [...found];
+	// Half a rule can say the opposite, so whole old ones go first.
+	while (all.join('\n').length > MAX_RULES) { all.shift(); }
+	return all;
+}
+
+/** Goes right before the task: rules further away, or only in a summary, are often broken. */
+export function rulesText(rules: readonly string[]): string {
+	return rules.length ? ['Rules the user gave in this chat, word for word. Follow all of them. If two disagree, the later one counts.', ...rules.map(r => `- ${r.replace(/^[-*•]\s*/, '')}`)].join('\n') : '';
 }
 
 export function nextState(prev: ChatState | undefined, m: ModelInfo, prompt: string): ChatState {

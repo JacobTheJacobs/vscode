@@ -7,7 +7,7 @@ import { spawn, ChildProcess } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { AgentEvent, buildInvocation, parserFor, PRIVATE_ENV, ProviderId, RunSpec } from './providers';
+import { AgentEvent, buildInvocation, helperDefinition, parserFor, PRIVATE_ENV, ProviderId, RunSpec } from './providers';
 
 export interface RunOptions {
 	readonly command: string;
@@ -19,6 +19,8 @@ export interface RunOptions {
 	readonly access: RunSpec['access'];
 	readonly unattended: boolean;
 	readonly timeoutMs: number;
+	/** Helpers run on this model, and get the user's rules word for word. */
+	readonly helper?: { readonly model: string; readonly rules: string };
 	readonly onEvent: (e: AgentEvent) => void;
 	/** Fires when the caller cancels. */
 	readonly onCancel: (listener: () => void) => { dispose(): void };
@@ -51,7 +53,9 @@ export async function runAgent(o: RunOptions): Promise<RunResult> {
 	const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'agent-router-'));
 	const promptFile = path.join(dir, 'prompt.md');
 	await fs.writeFile(promptFile, o.prompt, { encoding: 'utf8', mode: 0o600 });
-	const inv = buildInvocation({ ...o, promptFile });
+	const helperFile = path.join(dir, 'helper.json');
+	if (o.helper) { await fs.writeFile(helperFile, helperDefinition(o.helper.rules), { encoding: 'utf8', mode: 0o600 }); }
+	const inv = buildInvocation({ ...o, promptFile, helperModel: o.helper?.model, helperFile });
 	const parser = parserFor(o.provider);
 
 	try {
@@ -63,7 +67,7 @@ export async function runAgent(o: RunOptions): Promise<RunResult> {
 					shell: false,
 					detached: process.platform !== 'win32',
 					stdio: [inv.stdin !== undefined ? 'pipe' : 'ignore', 'pipe', 'pipe'],
-					env: { ...process.env, ...PRIVATE_ENV },
+					env: { ...process.env, ...PRIVATE_ENV, ...inv.env },
 				});
 			} catch (err) {
 				resolve({ code: -1, cancelled: false, timedOut: false, stderr: String((err as Error).message), sawOutput: false });

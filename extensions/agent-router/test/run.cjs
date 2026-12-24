@@ -15,7 +15,7 @@ let p='';process.stdin.on('data',d=>p+=d).on('end',()=>{
 const model=a[a.indexOf(tool==='codex'?'-m':'--model')+1];
 const resume=tool==='claude'?(a.includes('--resume')?a[a.indexOf('--resume')+1]:''):(a.includes('resume')?a[a.length-2]:'');
 const access=tool==='claude'?a[a.indexOf('--permission-mode')+1]:(a.join(' ').includes('workspace-write')?'acceptEdits':'plan');
-fs.appendFileSync(${JSON.stringify(log)},JSON.stringify({tool,model,resume,access,prompt:p})+'\\n');
+fs.appendFileSync(${JSON.stringify(log)},JSON.stringify({tool,model,resume,access,prompt:p,helper:process.env.CLAUDE_CODE_SUBAGENT_MODEL,agents:a.includes('--agents')?fs.readFileSync(a[a.indexOf('--agents')+1],'utf8'):''})+'\\n');
 const s=JSON.parse(fs.readFileSync(${JSON.stringify(script)}));const q=s[model]||s['*']||['done'];const r=q.length>1?q.shift():q[0];
 fs.writeFileSync(${JSON.stringify(script)},JSON.stringify(s));
 const fail=r.startsWith('FAIL:');const text=fail?r.slice(5):r;const o=x=>console.log(JSON.stringify(x));
@@ -29,7 +29,7 @@ process.env.PATH = bin;
 
 const conf = {}; const lm = {}; let handler; const commands = {}; let onConfig;
 class Emitter { constructor() { this.l = []; this.event = f => { this.l.push(f); return { dispose() { } }; }; } fire(x) { this.l.forEach(f => f(x)); } }
-class ChatResponseTurn { constructor(r) { this.result = r; this.response = []; } } class ChatRequestTurn { }
+class ChatResponseTurn { constructor(r) { this.result = r; this.response = []; } } class ChatRequestTurn { constructor(p) { this.prompt = p; this.response = []; } }
 const vscode = {
 	EventEmitter: Emitter, ChatResponseTurn, ChatRequestTurn, ChatResponseMarkdownPart: class { }, Location: class { }, Uri: { joinPath() { }, file: p => ({ fsPath: p }) }, ThemeIcon: class { },
 	LanguageModelTextPart: class { constructor(v) { this.value = v; } }, LanguageModelChatMessageRole: { User: 1 }, ConfigurationTarget: { Global: 1, Workspace: 2 }, ViewColumn: {},
@@ -48,7 +48,7 @@ async function ask(prompt, model, answers, o = {}) {
 	const m = /^(claude|codex)\/(.+)$/.exec(model);
 	const res = await handler({ prompt, command: o.command, references: [], model: m ? { vendor: m[1] + '-cli', id: m[2] } : { vendor: 'router', id: model }, modeInstructions2: o.mode && { name: o.mode } }, { history },
 		{ markdown: t => { md += t; }, progress: t => prog.push(t), usage() { } }, { isCancellationRequested: false, onCancellationRequested: () => ({ dispose() { } }) });
-	history.push(new ChatResponseTurn(res));
+	history.push(new ChatRequestTurn(prompt), new ChatResponseTurn(res));
 	const calls = fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l));
 	return { res, md, prog, calls, used: calls.map(c => c.model + (c.access === 'plan' ? ':r' : ':w')).join(' ') };
 }
@@ -59,13 +59,54 @@ async function test(name, f) { if (only && !name.includes(only)) { return; } fre
 
 (async () => {
 	require(path.join(out, 'extension.js')).activate(ctx);
+	// Asked right after the start, before any model list has loaded.
+	await test('a message sent before the models are known waits for them', async () => { assert.match((await ask('explain this file', 'strong')).used, /^(opus|gpt-sol-max):w$/); });
 	for (let i = 0; i < 100 && !lm['codex-cli'].provideLanguageModelChatInformation().length; i++) { await new Promise(r => setTimeout(r, 50)); }
 	const HARD = 'fix the crash in the parser';
 
 	await test('picker lists every strategy', () => {
 		const l = lm.router.provideLanguageModelChatInformation();
-		assert.deepEqual(l.map(x => x.id), ['balanced', 'relay', 'baton', 'cascade', 'table', 'team']);
-		assert.equal(l.filter(x => x.isDefault).length, 1);
+		assert.deepEqual(l.map(x => x.id), ['strong', 'lead', 'relay', 'baton', 'cascade', 'balanced', 'table', 'team']);
+		assert.deepEqual(l.filter(x => x.isDefault).map(x => x.id), ['strong']);
+	});
+	await test('strong: one model for everything, in one session', async () => {
+		conf.strongModel = 'claude/opus';
+		assert.equal((await ask('explain this file', 'strong')).used, 'opus:w');
+		const a = await ask(HARD, 'strong'); assert.equal(a.used, 'opus:w'); assert.equal(a.calls[0].resume, 's-opus'); assert.equal(a.calls[0].helper, undefined);
+	});
+	await test('lead: Claude leads with cheap helpers that get the rules; small things and other tools go without', async () => {
+		await ask('Never touch the lockfile.', 'lead');
+		const a = await ask(HARD, 'lead'); assert.equal(a.used, 'opus:w'); assert.equal(a.calls[0].helper, 'haiku');
+		assert.match(a.calls[0].agents, /Never touch the lockfile\./); assert.match(a.calls[0].prompt, /cheap, fast helpers/);
+		const b = await ask('explain that', 'lead'); assert.equal(b.used, 'opus:w'); assert.equal(b.calls[0].helper, undefined); assert.equal(b.calls[0].agents, '');
+		fresh(); conf.strongModel = 'codex/gpt-sol-max'; const c = await ask(HARD, 'lead');
+		assert.equal(c.used, 'gpt-sol-max:w'); assert.doesNotMatch(c.calls[0].prompt, /helpers/); assert.match(c.prog.join(), /works alone/);
+	});
+	await test('rules go word for word right before the task when another model takes over', async () => {
+		conf.strongModel = 'claude/opus'; conf.cheapModel = 'claude/haiku'; const RULE = 'Do not change the public API, not even names.';
+		await ask(`Look at the parser. ${RULE} I don't know why it never works.`, 'strong');
+		for (const c of (await ask(HARD, 'relay', { opus: ['PLAN'] })).calls) {
+			const at = c.prompt.lastIndexOf(RULE); assert.ok(at > 0); assert.match(c.prompt.slice(at + RULE.length), /^\s+(The request:\n)?fix the crash in the parser$/);
+		}
+		const sw = await ask('go on', 'codex/gpt-luna'); assert.match(sw.calls[0].prompt, /not even names\.\n\ngo on$/); assert.doesNotMatch(sw.calls[0].prompt, /- I don't know/);
+		conf.orchestratorModel = 'claude/sonnet'; const t = await ask(HARD, 'team', { sonnet: ['{"steps":[{"model":"claude/opus","task":"STEP-TASK","write":true}]}'] });
+		assert.match(t.calls[1].prompt, /not even names\.\n\nYour step:\nSTEP-TASK$/);
+	});
+	await test('minimal change: only when writing code, and not for Codex', async () => {
+		conf.strongModel = 'claude/opus'; conf.cheapModel = 'codex/gpt-luna'; const has = c => /Change as little/.test(c.prompt);
+		assert.deepEqual((await ask(HARD, 'baton')).calls.map(has), [true, false]);
+		fresh(); assert.deepEqual((await ask(HARD, 'relay')).calls.map(has), [false, false]);
+		fresh(); assert.deepEqual((await ask('explain this file', 'strong')).calls.map(has), [false]);
+		fresh(); assert.deepEqual((await ask(HARD, 'claude/opus')).calls.map(c => c.prompt), [HARD], 'a model picked by hand gets the message as typed');
+	});
+	await test('which sentences count as rules', () => {
+		const got = R.collectRules(["Fix it. Don't add tests!\n- only use tabs\nWhy must it fail?", "```\nnever do this\n```\nIt never works. I don't want new files.", 'You can now edit the lockfile. only use tabs']);
+		assert.deepEqual(got, ["Don't add tests!", '- only use tabs', "I don't want new files.", 'You can now edit the lockfile.', 'only use tabs']);
+	});
+	await test('Claude: helper work and repeated totals are counted once', () => {
+		const p = require(path.join(out, 'providers.js')).claudeParser(); const u = (n, cost, h) => ({ type: 'result', subtype: 'success', usage: { input_tokens: n, output_tokens: 1 }, total_cost_usd: cost, modelUsage: { 'claude-haiku': { inputTokens: h, contextWindow: 5 }, 'claude-opus': { inputTokens: 9, contextWindow: 7 } } });
+		const ev = [{ type: 'system', model: 'claude-opus' }, { type: 'assistant', message: { usage: { input_tokens: 50 }, content: [] } }, { type: 'assistant', parent_tool_use_id: 'x', message: { usage: { input_tokens: 999 }, content: [{ type: 'text', text: 'HELPER' }] } }, u(100, 1, 30), u(10, 1.5, 30)].flatMap(e => p.line(JSON.stringify(e)));
+		assert.deepEqual(ev.map(e => [e.kind, e.input, e.others?.input, e.costUsd, e.contextTokens, e.contextWindow]), [['usage', 130, 30, 1, 50, 7], ['usage', 10, undefined, .5, 50, 7]]);
 	});
 	await test('balanced: strength by task, then stays', async () => {
 		assert.match((await ask(HARD, 'balanced')).used, /^(opus|gpt-sol-max):w$/);
