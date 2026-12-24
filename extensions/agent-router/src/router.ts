@@ -160,6 +160,8 @@ export interface ChatState {
 	stage?: 'finishing' | 'escalated';
 	/** What the last model did, so the next one need not find it out again. */
 	steps?: string[];
+	/** Which version of the shared project notes this session was given. */
+	notes?: string;
 }
 
 export function needsHandoff(s: ChatState | undefined, nextPromptTokens: number, window: number, compactAt: number): boolean {
@@ -222,6 +224,22 @@ export function rulesText(rules: readonly string[]): string {
 	return rules.length ? ['Rules the user gave in this chat, word for word. Follow all of them. If two disagree, the later one counts.', ...rules.map(r => `- ${r.replace(/^[-*•]\s*/, '')}`)].join('\n') : '';
 }
 
+const MAX_NOTES = 12_000;
+
+/** The project's shared notes, for a model that has not seen them or saw an older version. */
+export function notesText(file: string, notes: string, canWrite: boolean): string {
+	const text = notes.trim();
+	if (!text) { return ''; }
+	return [
+		`<project-notes file="${file}">`,
+		'Notes about this project, shared by all models. They can be out of date: when they and the code disagree, the code is right, and say so.',
+		clip(text, MAX_NOTES),
+		text.length > MAX_NOTES ? `(Cut here. The rest is in ${file}.)` : '',
+		'</project-notes>',
+		canWrite ? `If you find out something lasting about this project that another model would need and the code does not show, add it to ${file} as one short line. Most requests need no new line. Never put passwords, keys or personal details in it.` : '',
+	].filter(Boolean).join('\n');
+}
+
 export function nextState(prev: ChatState | undefined, m: ModelInfo, prompt: string): ChatState {
 	const same = prev && prev.provider === m.provider && prev.model === m.id;
 	const base: ChatState = prev
@@ -230,7 +248,7 @@ export function nextState(prev: ChatState | undefined, m: ModelInfo, prompt: str
 	base.provider = m.provider;
 	base.model = m.id;
 	base.contextWindow = m.contextWindow;
-	if (!same) { base.sessionId = undefined; base.contextTokens = 0; }
+	if (!same) { base.sessionId = undefined; base.contextTokens = 0; base.notes = undefined; }
 	// Several models can work on one message; it is still one request.
 	if (base.requests[base.requests.length - 1] !== prompt) { base.requests.push(prompt); }
 	if (base.requests.length > 12) { base.requests.splice(0, base.requests.length - 12); }

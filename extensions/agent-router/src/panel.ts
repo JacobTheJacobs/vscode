@@ -42,6 +42,26 @@ Decide which model does what.
 - The last step always runs the tests and says what they showed.
 `;
 
+/** A page that runs one script of ours, and nothing else. */
+export function webviewHtml(webview: vscode.Webview, media: vscode.Uri, title: string, styles: readonly string[], script: string): string {
+	const nonce = randomBytes(16).toString('hex');
+	const uri = (f: string) => webview.asWebviewUri(vscode.Uri.joinPath(media, f));
+	return `<!DOCTYPE html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource}; script-src 'nonce-${nonce}';">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	${styles.map(s => `<link rel="stylesheet" href="${uri(s)}">`).join('\n\t')}
+	<title>${title}</title>
+</head>
+<body>
+	<div id="app"></div>
+	<script nonce="${nonce}" src="${uri(script)}"></script>
+</body>
+</html>`;
+}
+
 /** The page where strategies are explained, chosen and set up. */
 export class RoutingPanel implements vscode.Disposable {
 	private panel: vscode.WebviewPanel | undefined;
@@ -58,22 +78,7 @@ export class RoutingPanel implements vscode.Disposable {
 		p.onDidDispose(() => { this.panel = undefined; });
 		p.onDidChangeViewState(() => { if (p.visible) { this.update(); } });
 		p.webview.onDidReceiveMessage(m => this.receive(m).catch(e => { void vscode.window.showErrorMessage(`Routing: ${(e as Error).message}`); this.update(); }));
-		const nonce = randomBytes(16).toString('hex');
-		const uri = (f: string) => p.webview.asWebviewUri(vscode.Uri.joinPath(media, f));
-		p.webview.html = `<!DOCTYPE html>
-<html lang="en">
-<head>
-	<meta charset="utf-8">
-	<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${p.webview.cspSource}; script-src 'nonce-${nonce}';">
-	<meta name="viewport" content="width=device-width, initial-scale=1">
-	<link rel="stylesheet" href="${uri('routing.css')}">
-	<title>Routing</title>
-</head>
-<body>
-	<div id="app"></div>
-	<script nonce="${nonce}" src="${uri('routing.js')}"></script>
-</body>
-</html>`;
+		p.webview.html = webviewHtml(p.webview, media, 'Routing', ['routing.css'], 'routing.js');
 	}
 
 	update(): void { void this.send(); }

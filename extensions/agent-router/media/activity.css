@@ -1,0 +1,33 @@
+.bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; }
+.bar label { display: grid; gap: 3px; } .bar label span { color: var(--muted); font-size: .92em; }
+.bar select { width: auto; min-width: 130px; }
+.counts { display: flex; flex-wrap: wrap; gap: 4px 18px; }
+.list { max-height: calc(100vh - 210px); min-width: 0; overflow: hidden auto; }
+.item .line { display: flex; gap: 6px; align-items: baseline; min-width: 0; }
+.item .line b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; }
+.item[aria-current="true"] .line b { font-weight: 600; }
+.r { white-space: nowrap; }
+.r::before { content: ''; display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: var(--c, var(--muted)); }
+.r.checked { --c: var(--vscode-testing-iconPassed, #388a34); }
+.r.failed, .r.error { --c: var(--vscode-testing-iconFailed, #d13438); }
+.r.claimed { --c: var(--vscode-editorWarning-foreground, #bf8803); }
+.r.running { --c: var(--vscode-progressBar-background, #0e70c0); }
+.verdict { display: grid; gap: 2px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--vscode-editorWidget-background); }
+.asked { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 14em; overflow-y: auto; }
+.answer { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 26em; overflow-y: auto; padding-top: 8px; }
+.steps, .rulelist, .files { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; }
+.steps li { display: grid; grid-template-columns: 62px 78px minmax(0, 1fr); gap: 10px; padding: 4px 0; border-top: 1px solid var(--line); }
+.steps li:first-child, .rulelist li:first-child { border-top: 0; }
+.steps .t { color: var(--muted); font-variant-numeric: tabular-nums; }
+.steps .what { overflow-wrap: anywhere; }
+.steps pre { margin: 6px 0; padding: 8px; max-height: 20em; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; border-radius: 4px; background: var(--vscode-textCodeBlock-background); font: .95em/1.45 var(--vscode-editor-font-family); }
+.bad { color: var(--vscode-errorForeground); }
+.rulelist li { display: grid; grid-template-columns: 82px minmax(0, 1fr); gap: 10px; padding: 7px 0; border-top: 1px solid var(--line); }
+.rulelist p { overflow-wrap: anywhere; }
+.files { gap: 3px; } .files button { overflow-wrap: anywhere; }
+button.link { padding: 0; border: 0; background: none; color: var(--vscode-textLink-foreground); font: inherit; text-align: left; cursor: pointer; }
+button.link:hover { text-decoration: underline; }
+summary { cursor: pointer; }
+.known { display: grid; grid-template-columns: minmax(0, 9em) minmax(0, 1fr) minmax(0, 8em); gap: 6px 18px; }
+.known > * { overflow-wrap: anywhere; }
+@media (max-width: 720px) { .list { max-height: 260px; flex-basis: 100%; min-width: 0; } .list .item { width: 100%; margin-bottom: 4px; } .list .item span.line { display: flex; } .list .item .line .r { display: inline; } .steps li, .rulelist li, .known { grid-template-columns: minmax(0, 1fr); gap: 1px; } }

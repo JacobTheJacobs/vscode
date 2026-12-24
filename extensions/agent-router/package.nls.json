@@ -19,6 +19,7 @@
 	"config.timeoutMinutes": "Stop a request that runs longer than this.",
 	"command.strong": "Use the strong model for this message",
 	"command.openRouting": "Open Routing",
+	"command.openActivity": "Open Activity",
 	"config.strongModel": "The strong model that routing uses, as `provider/model`. Empty: the best free one.",
 	"config.cheapModel": "The cheap model that routing uses, as `provider/model`. Empty: the best free one.",
 	"config.orchestratorModel": "The model that directs the others in Team of models and in routers from files, as `provider/model`. Empty: a strong one.",

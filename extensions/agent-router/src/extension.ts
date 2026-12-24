@@ -7,12 +7,15 @@ import * as vscode from 'vscode';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { Access, AgentEvent, classifyError, listModelsArgs, ModelInfo, parseModelList, PROVIDER_LABEL, ProviderId, PROVIDERS, Tier } from './providers';
 import { fileRouterId, FileRouterEntry, loadFileRouter } from './files';
 import { RoutingPanel, StrategyDay } from './panel';
+import { NOTES_FILE } from './activity';
+import { ActivityPanel } from './activityPanel';
 import { runAgent, runCheck, runQuiet } from './runner';
-import { buildHandoff, ChatState, classifyTask, collectRules, escalate, estimateTokens, key, needsHandoff, nextState, ProviderBudget, route, RouteDecision, rulesText, TaskKind } from './router';
+import { buildHandoff, ChatState, classifyTask, collectRules, escalate, estimateTokens, key, needsHandoff, nextState, notesText, ProviderBudget, route, RouteDecision, rulesText, TaskKind } from './router';
 import { buildPrompt, BUILT_IN, cleanRouters, DEFAULT_STRATEGY, DEFAULT_TABLE, endsWithoutHandoff, findModel, finishPrompt, helperFor, LEAD_PROMPT, MINIMAL_CHANGE, orchestratorPrompt, parseTeamPlan, Phase, PickInput, planPrompt, planTurn, Ref, repairPrompt, resolvePhase, resolveRef, stepPrompt, StrategySettings, wantsMinimalChange } from './strategies';
 
 const ROUTER_VENDOR = 'router';
@@ -209,6 +212,12 @@ function workspaceCwd(): { cwd: string; hasFolder: boolean } {
 
 function git(cwd: string, args: string[]): Promise<string> {
 	return new Promise(res => execFile('git', args, { cwd, maxBuffer: 8 * 1024 * 1024 }, (err, out) => res(err ? '' : out)));
+}
+
+/** The project's shared notes. A folder that is not trusted must not tell models anything. */
+async function projectNotes(cwd: string, hasFolder: boolean): Promise<string> {
+	if (!hasFolder || !vscode.workspace.isTrusted) { return ''; }
+	try { return await fs.promises.readFile(path.join(cwd, NOTES_FILE), 'utf8'); } catch { return ''; }
 }
 
 async function referencesText(refs: readonly vscode.ChatPromptReference[]): Promise<string> {
@@ -507,6 +516,15 @@ export function activate(context: vscode.ExtensionContext): void {
 					send = prev.fromHistory + '\n\n' + taken;
 				}
 
+				// Once per session, and again when the file has changed.
+				const notes = await projectNotes(cwd, hasFolder);
+				const version = createHash('sha256').update(notes).digest('hex').slice(0, 12);
+				if (job.alone || !state.sessionId || state.notes !== version) {
+					const block = notesText(NOTES_FILE, notes, job.access === 'write');
+					if (block) { send = block + '\n\n' + send; }
+				}
+				state.notes = version;
+
 				let answer = '';
 				let tokens = 0, cost = 0;
 				let helped = false;
@@ -788,9 +806,12 @@ export function activate(context: vscode.ExtensionContext): void {
 		},
 	});
 	context.subscriptions.push(panel);
+	const activity = new ActivityPanel(context.extensionUri, () => { const w = workspaceCwd(); return w.hasFolder ? w.cwd : undefined; }, () => cfg().checkCommand);
+	context.subscriptions.push(activity);
 
 	context.subscriptions.push(
 		vscode.commands.registerCommand('agentRouter.openRouting', () => panel.show()),
+		vscode.commands.registerCommand('agentRouter.openActivity', () => activity.show()),
 		vscode.commands.registerCommand('agentRouter.showUsage', async () => {
 			const doc = await vscode.workspace.openTextDocument({ language: 'markdown', content: usageMarkdown(ledger, catalog) });
 			await vscode.window.showTextDocument(doc, { preview: true });

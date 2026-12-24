@@ -220,6 +220,100 @@ async function test(name, f) { if (only && !name.includes(only)) { return; } fre
 		assert.equal(S.cleanRouters([{ name: 'a' }, { name: 'a' }])[1].id, 'a-2');
 		assert.ok('error' in S.parseTeamPlan('{"steps":[{"task":""}]}', 'write')); assert.ok('error' in S.parseTeamPlan(JSON.stringify({ steps: Array(6).fill({ task: 'x' }) }), 'write'));
 	});
+	const A = require(path.join(out, 'activity.js'));
+	const jsonl = (f, rows) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, rows.map(r => JSON.stringify(r)).join('\n') + '\n'); };
+	await test('commands: what counts as a check and as a change', () => {
+		const c = (s, own) => { const r = A.readCommand(s, own); return (r.writes ? 'w' : '') + (r.check ? 'c' : '') + (r.writes && r.check ? (r.checksLast ? '>' : '<') : ''); };
+		for (const s of ['npm test', 'pnpm run lint', 'npx tsc --noEmit', 'cargo test -q', 'go test ./...', './gradlew assembleDebug check', 'python3 -m pytest -q', 'cd a && make', 'node test/run.cjs']) { assert.equal(c(s), 'c', s); }
+		for (const s of ['ls', 'git status', 'cat test.txt 2>&1 | head', 'grep -rn "npm" .', 'node -e "a=>b.c"', 'echo hi > /tmp/a.txt', 'awk "$1 > 5.2" f', 'x > run.log']) { assert.equal(c(s), '', s); }
+		for (const s of ['sed -i s/a/b/ f.ts', 'echo x > src/a.ts', 'cat > a.md <<E\nrun npm test\nE', "python3 - <<'E'\nopen('a','w').write('npm test')\nE"]) { assert.equal(c(s), 'w', s); }
+		assert.equal(c("python3 - <<'E'\nopen('a','w').write('x')\nE\nnpm test"), 'wc>'); assert.equal(c('npm test && sed -i s/a/b/ f'), 'wc<');
+		assert.equal(c('cd /tmp/x; echo a > b.py'), ''); assert.equal(c('./verify me', './verify me'), 'c'); assert.equal(c('git commit -m "fix npm test"'), '');
+	});
+	const T = s => new Date(Date.now() - 3600e3 + s * 1000).toISOString();
+	const home = path.join(tmp, 'home'), homes = { claude: path.join(home, 'c'), codex: path.join(home, 'x'), grok: path.join(home, 'g'), agy: path.join(home, 'a') };
+	const cl = (s, type, message, more) => ({ parentUuid: 'p', type, message, uuid: 'u' + s, timestamp: T(s), cwd: ws, ...more });
+	const say = (s, id, content, more) => cl(s, 'assistant', { id, model: 'claude-opus', usage: { input_tokens: 10, cache_read_input_tokens: 90, output_tokens: 5 }, content, ...more });
+	const res = (s, id, content, is_error) => cl(s, 'user', { content: [{ type: 'tool_result', tool_use_id: id, content, is_error }] });
+	const dir = path.join(homes.claude, 'projects', A.claudeFolder(ws));
+	jsonl(path.join(dir, 's1.jsonl'), [
+		{ type: 'api-request-blob', timestamp: T(0), message: { content: 'x"type":"user"' } },
+		{ parentUuid: 'p', type: 'attachment', timestamp: T(0), cwd: ws, attachment: { type: 'instructions', files: [{ path: '/h/CLAUDE.md', type: 'User', content: '- Never use `curl`.\n- Be nice.' }, { path: '/h/memory/MEMORY.md', type: 'AutoMem', content: 'never mind this' }] } },
+		cl(1, 'user', { content: 'Fix the crash. Do not touch the lockfile. Do not push.\n<system-reminder>never do x</system-reminder>' }),
+		say(2, 'm1', [{ type: 'text', text: 'Looking' }]), say(2, 'm1', [{ type: 'tool_use', id: 't1', name: 'Read', input: { file_path: ws + '/a.ts' } }]), res(3, 't1', 'x'),
+		say(4, 'm2', [{ type: 'tool_use', id: 't2', name: 'Edit', input: { file_path: ws + '/a.ts' } }]), res(5, 't2', 'ok'),
+		say(6, 'm3', [{ type: 'tool_use', id: 't3', name: 'Bash', input: { command: 'npm test | tail', description: 'Run tests' } }]), res(7, 't3', '12 passed, 1 failed'),
+		cl(8, 'user', { content: '<task-notification>done</task-notification>' }),
+		{ parentUuid: 'p', type: 'system', subtype: 'compact_boundary', timestamp: T(8), compactMetadata: { preTokens: 300000, postTokens: 12000 } },
+		cl(8, 'user', { content: 'This session is being continued' }, { isCompactSummary: true }),
+		say(9, 'm4', [{ type: 'text', text: 'All good.' }], { stop_reason: 'end_turn' }),
+		cl(20, 'user', { content: 'now again' }),
+		say(21, 'm5', [{ type: 'tool_use', id: 't4', name: 'Write', input: { file_path: ws + '/package-lock.json' } }]), say(22, 'm6', [{ type: 'tool_use', id: 't5', name: 'Bash', input: { command: 'git push origin main; curl x' } }]), say(23, 'm7', [{ type: 'text', text: 'Done, all tests pass.' }], { stop_reason: 'end_turn' }),
+	]);
+	jsonl(path.join(dir, 's1', 'subagents', 'agent-1.jsonl'), [cl(3, 'user', { content: 'find it' }), cl(4, 'assistant', { id: 'h1', model: 'claude-haiku', usage: { input_tokens: 40, output_tokens: 2 }, content: [{ type: 'tool_use', id: 'z', name: 'Grep', input: { pattern: 'crash' } }] })]);
+	const cx = (s, type, payload) => ({ timestamp: T(s), type, payload });
+	const item = (s, i) => cx(s, 'event_msg', { type: 'item_completed', item: i });
+	jsonl(path.join(homes.codex, 'sessions/2026/01/02/r.jsonl'), [
+		cx(0, 'session_meta', { session_id: 'c1', id: 'c1', cwd: ws, base_instructions: { text: '"id":"no"' } }), cx(30, 'event_msg', { type: 'task_started', turn_id: 'q1' }), cx(30, 'turn_context', { model: 'gpt-x' }),
+		cx(30, 'response_item', { type: 'message', role: 'user', content: [{ type: 'input_text', text: `# AGENTS.md instructions for ${ws}\n\nNever commit.` }] }),
+		item(30, { type: 'UserMessage', content: [{ type: 'text', text: 'add a flag' }] }), cx(30, 'event_msg', { type: 'user_message', message: 'add a flag' }),
+		item(31, { type: 'FileChange', id: 'f', changes: { [ws + '/b.ts']: {} } }), item(32, { type: 'CommandExecution', id: 'e', command: ['bash', '-lc', 'cargo test'], exit_code: 0, aggregated_output: '3 passed; 0 failed' }),
+		cx(33, 'event_msg', { type: 'token_count', info: { total_token_usage: { input_tokens: 7 }, last_token_usage: { input_tokens: 7, cached_input_tokens: 3, output_tokens: 1 } } }), cx(33, 'event_msg', { type: 'token_count', info: { total_token_usage: { input_tokens: 7 }, last_token_usage: { input_tokens: 7, cached_input_tokens: 3, output_tokens: 1 } } }),
+		cx(34, 'event_msg', { type: 'task_complete', last_agent_message: 'Added.' }), cx(40, 'event_msg', { type: 'task_started', turn_id: 'q2' }), item(40, { type: 'UserMessage', content: [{ type: 'text', text: 'more' }] }), cx(41, 'event_msg', { type: 'task_complete', error: { message: 'usage limit' } }),
+	]);
+	jsonl(path.join(homes.codex, 'sessions/2026/01/02/other.jsonl'), [cx(0, 'session_meta', { id: 'c2', cwd: '/elsewhere' }), cx(1, 'event_msg', { type: 'task_started' }), item(1, { type: 'UserMessage', content: [{ type: 'text', text: 'secret' }] })]);
+	const gk = (s, update, _meta) => ({ timestamp: Date.parse(T(s)) / 1000, params: { update, _meta: { eventId: 'e' + s, ..._meta } } });
+	jsonl(path.join(homes.grok, 'sessions', encodeURIComponent(ws), 'g1', 'updates.jsonl'), [
+		gk(50, { sessionUpdate: 'user_message_chunk', content: { text: 'write docs' }, _meta: { modelId: 'grok-x', promptIndex: 0 } }), gk(51, { sessionUpdate: 'tool_call', toolCallId: 'k', title: 'edit' }),
+		gk(51, { sessionUpdate: 'tool_call_update', toolCallId: 'k', kind: 'edit', rawInput: { file_path: ws + '/README.md' } }), gk(52, { sessionUpdate: 'tool_call_update', toolCallId: 'k', status: 'completed' }),
+		gk(53, { sessionUpdate: 'agent_message_chunk', content: { text: 'Written.' } }), gk(54, { sessionUpdate: 'turn_completed', stop_reason: 'end_turn', usage: { inputTokens: 5, outputTokens: 1, modelCalls: 2 } }),
+	]);
+	const ag = (s, type, more) => ({ step_index: s, source: 'MODEL', type, created_at: T(s), ...more });
+	jsonl(path.join(homes.agy, 'brain/a1/.system_generated/logs/transcript.jsonl'), [
+		ag(60, 'USER_INPUT', { source: 'USER_EXPLICIT', content: '<USER_REQUEST>\nrun it\n</USER_REQUEST>' }), ag(61, 'PLANNER_RESPONSE', { model: 'gemini', input_tokens: 5, cache_read_tokens: 10, output_tokens: 1, tool_calls: [{ name: 'run_command', args: { CommandLine: '"npm test"', Cwd: JSON.stringify(ws) } }] }),
+		ag(62, 'GENERIC', { content: 'Command exited with code 1.' }), ag(63, 'PLANNER_RESPONSE', { content: 'It fails.' }),
+	]);
+	await test('activity: all four logs, verdicts, helpers, nothing from other projects', async () => {
+		const seen = []; const { items } = await new A.ActivityLog(homes).read({ root: ws, days: 1, ownCheck: '', progress: (d, o) => seen.push([d, o]) });
+		assert.deepEqual(items.map(a => [a.tool, a.asked.split('.')[0], A.resultOf(a)]), [['agy', 'run it', 'nochange'], ['grok', 'write docs', 'text'], ['codex', 'more', 'error'], ['codex', 'add a flag', 'checked'], ['claude', 'now again', 'claimed'], ['claude', 'Fix the crash', 'failed']]);
+		assert.deepEqual(seen.at(-1), [4, 4]);
+		const [agy, , , codex, second, first] = items;
+		assert.equal(agy.input, 15); assert.equal(agy.steps[0].failed, true); assert.deepEqual([codex.calls, codex.input], [1, 7]); assert.equal(codex.given[0].path, path.join(ws, 'AGENTS.md'));
+		assert.deepEqual([first.calls, first.input, first.cached, first.output], [4, 400, 360, 20], 'one answer in two records counts once');
+		assert.deepEqual([first.helperModels, first.helperTokens, first.steps.filter(s => s.helper).length], [['claude-haiku'], 42, 1]); assert.equal(first.summaries[0].after, 12000); assert.equal(first.answer, 'All good.');
+		const rules = a => Object.fromEntries(A.rulesOf(a).map(r => [r.text, r.state])); const before = A.rulesOf(second);
+		assert.deepEqual(rules(first), { 'Do not touch the lockfile.': 'kept', 'Do not push.': 'kept', '- Never use `curl`.': 'kept' });
+		assert.deepEqual(rules(second), { 'Do not touch the lockfile.': 'broken', 'Do not push.': 'broken', '- Never use `curl`.': 'broken' }); assert.ok(before.every(r => r.why));
+		assert.equal(A.rulesOf(codex)[0].state, 'kept');
+	});
+	await test('activity: reading a note is not writing it', async () => {
+		const run = (n, command) => say(80 + n, 'w' + n, [{ type: 'tool_use', id: 'w' + n, name: 'Bash', input: { command } }]); const f = path.join(tmp, 'notes.jsonl');
+		jsonl(f, [cl(80, 'user', { content: 'x' }), run(1, 'cat /h/memory/a.md 2>/dev/null | head; wc -c ~/.grok/memory/*/MEMORY.md'), run(2, "cat >> /h/memory/b.md <<'E'\nhi\nE"), run(3, "python3 -c \"open('/h/memory/c.md','w')\"")]);
+		const [a] = await A.readClaude(f); assert.deepEqual([a.notesRead, a.notesWritten], [['/h/memory/a.md'], ['/h/memory/b.md', '/h/memory/c.md']]);
+	});
+	await test('activity: a subfolder shows the work done in it from a chat above', async () => {
+		const read = async r => (await new A.ActivityLog(homes).read({ root: r, days: 1, ownCheck: '' })).items.map(a => a.asked.split('.')[0]);
+		jsonl(path.join(dir, 's2.jsonl'), [cl(70, 'user', { content: 'in sub' }), say(71, 'n1', [{ type: 'tool_use', id: 'v1', name: 'Edit', input: { file_path: ws + '/sub/x.ts' } }]), cl(72, 'user', { content: 'in subway' }), say(73, 'n2', [{ type: 'tool_use', id: 'v2', name: 'Edit', input: { file_path: ws + '/subway/x.ts' } }])]);
+		assert.deepEqual(await read(ws + '/sub'), ['in sub']); assert.deepEqual((await read(ws)).slice(0, 2), ['in subway', 'in sub']);
+	});
+	await test('activity: rules it cannot judge are not called broken', () => {
+		const a = { files: ['/p/src/a.ts'], cwd: '/p', more: 0, steps: [{ kind: 'run', text: 'x', full: 'git commit -m x && git push' }] };
+		const j = r => A.judgeRule(r, a).state;
+		assert.equal(j('Commit or push only when asked'), 'unknown'); assert.equal(j('Do not push unless I say so'), 'unknown'); assert.equal(j('Never commit secrets'), 'unknown'); assert.equal(j('Never commit or push.'), 'broken');
+		assert.equal(j("don't use emojis"), 'unknown'); assert.equal(j("don't change it"), 'unknown'); assert.equal(j('Do not edit src/a.ts'), 'broken'); assert.equal(j('Only edit src/b.ts'), 'broken'); assert.equal(j('Only edit src/'), 'kept'); assert.equal(j('Never run `rm -rf`'), 'kept'); assert.equal(j('Do not use `any` as a type'), 'unknown'); assert.equal(j('Never use `git push`'), 'broken');
+	});
+	await test('activity: a long log is read from the end, a damaged one is skipped', async () => {
+		const f = path.join(tmp, 'long.jsonl'); jsonl(f, [cl(1, 'user', { content: 'old' }), say(2, 'a', [{ type: 'text', text: 'y'.repeat(5000) }]), cl(3, 'user', { content: 'new' }), say(4, 'b', [{ type: 'text', text: 'ok' }], { stop_reason: 'end_turn' })]);
+		fs.appendFileSync(f, '{"parentUuid":"p","type":"assis'); const r = await A.readClaude(f, { since: 0, limit: 900 }); assert.deepEqual(r.map(a => [a.asked, a.partial, a.answer]), [['new', true, 'ok']]);
+	});
+	await test('shared notes: every model gets them once, and again when they change', async () => {
+		const f = path.join(ws, A.NOTES_FILE); assert.doesNotMatch((await ask(HARD, 'claude/opus')).calls[0].prompt, /project-notes/);
+		fs.writeFileSync(f, '- The API runs on port 4000.');
+		const a = await ask(HARD, 'claude/opus'); assert.match(a.calls[0].prompt, /port 4000[\s\S]*add it to project-notes\.md/); assert.ok(a.calls[0].prompt.indexOf('port 4000') < a.calls[0].prompt.indexOf(HARD));
+		assert.doesNotMatch((await ask('go on', 'claude/opus')).calls[0].prompt, /port 4000/); assert.match((await ask('go on', 'codex/gpt-luna')).calls[0].prompt, /port 4000/);
+		fs.writeFileSync(f, '- The API runs on port 5000.'); assert.match((await ask('go on', 'codex/gpt-luna')).calls[0].prompt, /port 5000/);
+		vscode.workspace.isTrusted = false; const u = await ask(HARD, 'claude/opus'); vscode.workspace.isTrusted = true; assert.doesNotMatch(u.calls[0].prompt, /port 5000/); fs.rmSync(f);
+	});
 	console.log(`${n} passed, ${bad} failed`);
 	fs.rmSync(tmp, { recursive: true, force: true });
 	process.exit(bad ? 1 : 0);
